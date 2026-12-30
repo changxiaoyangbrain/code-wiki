@@ -360,6 +360,40 @@ def test_xref_and_impact_partition_intra_wiki_links_and_handle_git_ranges(
         item["source_path"] for item in json.loads(dirty_wt_out.getvalue())["impacts"]
     } == {"src/api/router.ts"}
 
+    # Missing explicit config_path and malformed .code-wiki.json must raise ValueError in library APIs
+    for bad_call in (
+        lambda: wp.build_wiki_xref(repo, config_path=Path("nonexistent-wiki.json")),
+        lambda: wp.analyze_impact(
+            repo,
+            changed_files=["src/api/router.ts"],
+            config_path=Path("nonexistent-wiki.json"),
+        ),
+    ):
+        try:
+            bad_call()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Expected ValueError on missing explicit config_path")
+
+    bad_cfg_repo = tmp_path / "bad_cfg_repo"
+    bad_cfg_repo.mkdir()
+    (bad_cfg_repo / ".code-wiki.json").write_text("{malformed json", encoding="utf-8")
+    for bad_repo_call in (
+        lambda: wp.build_wiki_xref(bad_cfg_repo),
+        lambda: wp.analyze_impact(bad_cfg_repo, changed_files=["any.py"]),
+    ):
+        try:
+            bad_repo_call()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Expected ValueError on malformed .code-wiki.json")
+
+    bad_cli_err = io.StringIO()
+    with contextlib.redirect_stderr(bad_cli_err):
+        assert wp.run_impact_cli(["--root", str(bad_cfg_repo)]) == 1
+
 
 def test_export_html_prevents_script_breakout_and_xss_and_respects_embed_source_flag(
     tmp_path: Path,
@@ -375,19 +409,20 @@ def test_export_html_prevents_script_breakout_and_xss_and_respects_embed_source_
     vault_lines[0] = 'FAR_AWAY_SECRET_LINE_1 = "never_referenced_span"'
     vault_lines[40] = "def unlock_vault() -> str:"
     vault_lines[41] = '    PROPRIETARY_CODE_LINE_42 = "top_secret"'
-    vault_lines[42] = '    return "</script><script>alert(99)</script>"'
+    vault_lines[42] = '    return "</script><script>alert(99)</script> __MERMAID_SCRIPT_TAG__"'
     (repo / "src" / "vault.py").write_text(
         "\n".join(vault_lines) + "\n", encoding="utf-8"
     )
 
     (repo / "docs" / "flows" / "diagrams" / "01-vault.mmd").write_text(
-        'flowchart TD\n  Entry["Start </script>"] --> Vault\n',
+        'flowchart TD\n  Entry["Start </script> __MERMAID_SCRIPT_TAG__"] --> Vault\n',
         encoding="utf-8",
     )
     (repo / "docs" / "architecture.md").write_text(
         "# Vault Architecture\n\n"
         "> **Code Wiki Baseline**: Verified against commit `a1b2c3d` (Updated: `2026-12-30`).\n\n"
         "Breakout attempt: </script><script>alert(1)</script>\n\n"
+        "Template placeholder tokens in prose: `__MERMAID_SCRIPT_TAG__` and `__PORTAL_DATA_JSON__`\n\n"
         "Raw HTML attempt: <img src=x onerror=alert(1)>\n\n"
         "Malicious links: [bad](javascript:alert(1)) and [bad2](DATA:text/html,<script>alert(2)</script>) "
         "and [bad3](vbscript:msgbox(1)) and [bad4](&#106;avascript&#58;alert(3))\n\n"
@@ -406,7 +441,7 @@ def test_export_html_prevents_script_breakout_and_xss_and_respects_embed_source_
     (repo / "docs" / "flows" / "codemaps" / "01-vault.json").write_text(
         json.dumps(
             {
-                "title": "Vault Unlock </script> Codemap",
+                "title": "Vault Unlock </script> __MERMAID_SCRIPT_TAG__ Codemap",
                 "id": "vault_codemap",
                 "traces": [
                     {
@@ -428,16 +463,20 @@ def test_export_html_prevents_script_breakout_and_xss_and_respects_embed_source_
         encoding="utf-8",
     )
 
-    # 1. Default export (embed_source=False) + no_cdn=True
+    # 1. Default export (embed_source=False) + no_cdn=True + placeholder token in --title
     default_out = tmp_path / "portal-default.html"
+    tricky_title = "__PORTAL_DATA_JSON__ Vault Wiki </script><img src=x onerror=alert(1)>"
     returned_path = wp.export_html_portal(
         repo,
         default_out,
-        title="Vault Wiki </script><img src=x onerror=alert(1)>",
+        title=tricky_title,
         no_cdn=True,
     )
     assert returned_path == default_out.resolve()
     html_default = default_out.read_text(encoding="utf-8")
+
+    # Title placeholder must not expand into JSON payload inside <title> or <h1>
+    assert "<title>__PORTAL_DATA_JSON__ Vault Wiki" in html_default
 
     # Zero proprietary source leakage by default
     assert "PROPRIETARY_CODE_LINE_42" not in html_default
@@ -462,15 +501,25 @@ def test_export_html_prevents_script_breakout_and_xss_and_respects_embed_source_
     assert "</script>" not in json_raw_default.lower()
     assert r"<\/script>" in json_raw_default
     payload_default = json.loads(json_raw_default)
+    assert payload_default["title"] == tricky_title
     assert payload_default["embed_source"] is False
     assert not payload_default.get("snippets")
+
+    # Verify default CDN mode (no_cdn=False) also keeps __MERMAID_SCRIPT_TAG__ intact inside JSON
+    cdn_out = tmp_path / "portal-cdn.html"
+    wp.export_html_portal(repo, cdn_out, title="__MERMAID_SCRIPT_TAG__", no_cdn=False)
+    html_cdn = cdn_out.read_text(encoding="utf-8")
+    assert "<title>__MERMAID_SCRIPT_TAG__ &mdash; Code Wiki</title>" in html_cdn
+    payload_cdn = json.loads(_extract_portal_json_raw(html_cdn))
+    assert payload_cdn["title"] == "__MERMAID_SCRIPT_TAG__"
+    assert "__MERMAID_SCRIPT_TAG__" in payload_cdn["codemaps"][0]["title"]
 
     # Verify required 3-column portal features exist
     assert "Living Docs" in html_default
     assert "Codemap Traces" in html_default
     assert "Reverse Source Index" in html_default
 
-    # 2. Opt-in embed_source=True + local mermaid_js bundle
+    # 2. Opt-in embed_source=True + local mermaid_js bundle (with __MERMAID_SCRIPT_TAG__ in source/docs)
     local_mermaid = tmp_path / "local-mermaid.min.js"
     local_mermaid.write_text(
         "window.__LOCAL_MERMAID_BUNDLE_LOADED__ = true;\n"
@@ -497,12 +546,18 @@ def test_export_html_prevents_script_breakout_and_xss_and_respects_embed_source_
     )
     assert embedded_script_srcs == []
 
-    # JSON block still escapes </script> (even from embedded source line 43!) and parses cleanly
+    # JSON block still escapes </script> (even from embedded source line 43 + __MERMAID_SCRIPT_TAG__!) and parses cleanly
     json_raw_embedded = _extract_portal_json_raw(html_embedded)
     assert "</script>" not in json_raw_embedded.lower()
     payload_embedded = json.loads(json_raw_embedded)
     assert payload_embedded["embed_source"] is True
     assert payload_embedded["snippets"], "Expected embedded #L source snippets"
+    snippet_text = "\n".join(
+        ln["text"]
+        for sn in payload_embedded["snippets"].values()
+        for ln in sn["lines"]
+    )
+    assert "__MERMAID_SCRIPT_TAG__" in snippet_text
 
     # Missing local --mermaid-js bundle fails gracefully with exit code 1
     err_buf = io.StringIO()

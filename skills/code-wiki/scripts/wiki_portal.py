@@ -230,12 +230,24 @@ def _find_json_key_value_line(
     return 1, start_from
 
 
+def _load_validated_wiki_config(
+    repo_root: Path, config_path: Path | None = None
+) -> WikiConfig:
+    wiki_config, config_errors = load_wiki_config(repo_root, config_path)
+    if config_errors:
+        joined = "; ".join(
+            f"{v.path}:{v.line} [{v.rule}] {v.message}" for v in config_errors
+        )
+        raise ValueError(f"Code Wiki configuration error: {joined}")
+    return wiki_config
+
+
 def build_wiki_xref(
     repo_root: Path, config_path: Path | None = None
 ) -> WikiXref:
     """Construct bidirectional Living-Doc <-> Source cross-reference graph."""
     root = repo_root.resolve()
-    wiki_config, _ = load_wiki_config(root, config_path)
+    wiki_config = _load_validated_wiki_config(root, config_path)
     managed_resolved = {p.resolve() for p in wiki_config.targets}
 
     by_source: dict[str, list[DocReference]] = {}
@@ -2737,6 +2749,11 @@ _PORTAL_HTML_TEMPLATE = """<!DOCTYPE html>
 """
 
 
+_TEMPLATE_PLACEHOLDER_RE = re.compile(
+    r"__PORTAL_TITLE_ESCAPED__|__PORTAL_DATA_JSON__|__MERMAID_SCRIPT_TAG__"
+)
+
+
 def export_html_portal(
     repo_root: Path,
     output_path: Path,
@@ -2750,10 +2767,7 @@ def export_html_portal(
 ) -> Path:
     """Export a single self-contained, zero-XSS interactive HTML Code Wiki portal."""
     root = repo_root.resolve()
-    wiki_config, config_errors = load_wiki_config(root, config_path)
-    if config_errors:
-        joined = "; ".join(f"{v.path}:{v.line} [{v.rule}] {v.message}" for v in config_errors)
-        raise ValueError(f"Code Wiki configuration error: {joined}")
+    wiki_config = _load_validated_wiki_config(root, config_path)
 
     out_file = (
         output_path.resolve()
@@ -2961,10 +2975,14 @@ def export_html_portal(
     mermaid_script = _build_mermaid_script_block(mermaid_js, no_cdn=no_cdn)
     escaped_title = html.escape(resolved_title, quote=True)
 
-    rendered_portal = (
-        _PORTAL_HTML_TEMPLATE.replace("__PORTAL_TITLE_ESCAPED__", escaped_title)
-        .replace("__PORTAL_DATA_JSON__", safe_json)
-        .replace("__MERMAID_SCRIPT_TAG__", mermaid_script)
+    replacements = {
+        "__PORTAL_TITLE_ESCAPED__": escaped_title,
+        "__PORTAL_DATA_JSON__": safe_json,
+        "__MERMAID_SCRIPT_TAG__": mermaid_script,
+    }
+    rendered_portal = _TEMPLATE_PLACEHOLDER_RE.sub(
+        lambda m: replacements[m.group(0)],
+        _PORTAL_HTML_TEMPLATE,
     )
 
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -3056,9 +3074,13 @@ def run_impact_cli(argv: Sequence[str] | None = None) -> int:
             seen.add(norm)
             normalized_changed.append(norm)
 
-    impacts = analyze_impact(
-        root, changed_files=normalized_changed, config_path=args.config
-    )
+    try:
+        impacts = analyze_impact(
+            root, changed_files=normalized_changed, config_path=args.config
+        )
+    except ValueError as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        return 1
     report = _format_impact_report(
         normalized_changed, impacts, fmt=args.format
     )
