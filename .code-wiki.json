@@ -1,0 +1,9 @@
+{
+  "core_pages": [
+    "docs/architecture.md"
+  ],
+  "support_files": [
+    "README.md"
+  ],
+  "forbidden_patterns": []
+}
