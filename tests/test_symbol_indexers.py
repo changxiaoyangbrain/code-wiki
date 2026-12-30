@@ -863,3 +863,84 @@ def test_spec_5_2_constructors_namespaces_react_wrappers_go_vars_and_rust_escape
     assert rs_idx.symbols.get("is_quote_or_brace") == [(1, 3)]
     assert rs_idx.symbols.get("after_escaped_quote") == [(5, 7)]
 
+
+def test_ts_comparison_initializers_never_swallow_subsequent_declarations(
+    tmp_path: Path,
+) -> None:
+    si = _load_symbol_indexers()
+
+    # 1. Statement-separated `<` comparison followed later by `> (...)` + comma-separated `A = x < 1, B = y > (2);`
+    cmp_ts = tmp_path / "comparisons.ts"
+    cmp_ts.write_text(
+        "const isSmall = a < b;\n"
+        "export function mustSurvive() {\n"
+        "  return 1;\n"
+        "}\n"
+        "const isAbove = c > (minVal);\n"
+        "export const A = x < 1,\n"
+        "  B = y > (2);\n"
+        "export const notMemo = React.memo < limitVal;\n"
+        "export function afterNotMemo() {\n"
+        "  return 2;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cmp_idx = si.load_file_symbols(cmp_ts, {})
+    assert cmp_idx.symbols.get("mustSurvive") == [(2, 4)]
+    assert cmp_idx.symbols.get("A") == [(6, 6)]
+    assert cmp_idx.symbols.get("B") == [(7, 7)]
+    assert "notMemo" not in cmp_idx.symbols
+    assert cmp_idx.symbols.get("afterNotMemo") == [(9, 11)]
+
+    # 2. `semi: false` classes with `<` comparisons before methods and later `> (...)` fields
+    semi_cls_ts = tmp_path / "semi_class_cmp.ts"
+    semi_cls_ts.write_text(
+        "export class ThresholdChecker {\n"
+        "  isSmall = () => this.a < this.b\n"
+        "  createOrder() {\n"
+        "    return 1\n"
+        "  }\n"
+        "  isAbove = () => this.c > (this.minVal)\n"
+        "}\n"
+        "\n"
+        "export class PlainFieldChecker {\n"
+        "  private isSmall = this.a < this.b\n"
+        "  createOrder() {\n"
+        "    return 1\n"
+        "  }\n"
+        "  private isAbove = this.c > (this.minVal)\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    sc_idx = si.load_file_symbols(semi_cls_ts, {})
+    assert sc_idx.symbols.get("ThresholdChecker") == [(1, 7)]
+    assert sc_idx.symbols.get("ThresholdChecker.isSmall") == [(2, 2)]
+    assert sc_idx.symbols.get("ThresholdChecker.createOrder") == [(3, 5)]
+    assert sc_idx.symbols.get("ThresholdChecker.isAbove") == [(6, 6)]
+    assert sc_idx.symbols.get("PlainFieldChecker") == [(9, 15)]
+    assert sc_idx.symbols.get("PlainFieldChecker.createOrder") == [(11, 13)]
+
+    # 3. `semi: false` TSX: JSX on next line does NOT continue prior initializer, while multi-line `memo\n<Props>(...)` works
+    semi_tsx = tmp_path / "semi_jsx_and_generic_call.tsx"
+    semi_tsx.write_text(
+        'export const TitleText = "hi"\n'
+        "<div>Hello</div>\n"
+        "export const View = () => <div>Hello</div>\n"
+        "export const SelfClosingView = () => <input disabled />\n"
+        "export const MemoView = React.memo\n"
+        "  <ViewProps>((p) => (\n"
+        "    <div>{p.name}</div>\n"
+        "  ))\n"
+        "export const NestedGenericMemo = memo<Readonly<Map<string, Array<ViewProps>>>>((p) => (\n"
+        "  <div>{String(Boolean(p))}</div>\n"
+        "))\n",
+        encoding="utf-8",
+    )
+    stx_idx = si.load_file_symbols(semi_tsx, {})
+    assert stx_idx.symbols.get("TitleText") == [(1, 1)]
+    assert stx_idx.symbols.get("View") == [(3, 3)]
+    assert stx_idx.symbols.get("SelfClosingView") == [(4, 4)]
+    assert stx_idx.symbols.get("MemoView") == [(5, 8)]
+    assert stx_idx.symbols.get("NestedGenericMemo") == [(9, 11)]
+
+

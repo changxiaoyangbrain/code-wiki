@@ -1021,6 +1021,146 @@ def _scan_ts_type_rhs(clean: str, pos: int, limit: int) -> tuple[int, int]:
     return last_end, pos
 
 
+_TS_CALL_TYPE_ALLOWED_PAREN_PREFIX = frozenset(
+    {
+        "import",
+        "new",
+        "typeof",
+        "keyof",
+        "readonly",
+        "infer",
+        "extends",
+        "is",
+        "in",
+        "as",
+        "out",
+        "asserts",
+        "unique",
+        "abstract",
+    }
+)
+_TS_CALL_TYPE_INFIX_WORDS = frozenset({"extends", "is", "in", "as"})
+_TS_CALL_TYPE_DISALLOWED_KEYWORDS = frozenset(
+    {
+        "function",
+        "class",
+        "const",
+        "let",
+        "var",
+        "interface",
+        "enum",
+        "namespace",
+        "return",
+        "export",
+        "async",
+        "throw",
+        "if",
+        "for",
+        "while",
+        "switch",
+        "try",
+        "private",
+        "public",
+        "protected",
+        "static",
+        "declare",
+    }
+)
+_TS_CALL_TYPE_BAD_TWO_CHAR = frozenset(
+    {"&&", "||", "==", "!=", "<=", ">=", "<<", "++", "--", "**"}
+)
+
+
+def _try_skip_ts_call_type_args(clean: str, pos: int, limit: int) -> int | None:
+    """Scan call-site `<TypeArgs>` when followed by `(`, or return None on expression `<`."""
+    if pos >= limit or clean[pos] != "<":
+        return None
+    depth = 1
+    pos += 1
+    saw_extends = False
+    saw_token = False
+    prev_ident = ""
+    while pos < limit and depth > 0:
+        pos = _skip_ws(clean, pos, limit)
+        if pos >= limit:
+            return None
+        two = clean[pos : pos + 2]
+        if two == "=>":
+            pos += 2
+            saw_token = True
+            prev_ident = ""
+            continue
+        if two in _TS_CALL_TYPE_BAD_TWO_CHAR:
+            return None
+        ch = clean[pos]
+        if ch in (";", "=", "+", "*", "/", "%", "!", "~", "^", "@"):
+            return None
+        if ch in ("?", ":") and not saw_extends:
+            return None
+        if ch == "(":
+            if prev_ident and prev_ident not in _TS_CALL_TYPE_ALLOWED_PAREN_PREFIX:
+                return None
+            pos = _skip_balanced(clean, pos, "(", ")", limit)
+            saw_token = True
+            prev_ident = ""
+            continue
+        if ch == "{":
+            pos = _skip_balanced(clean, pos, "{", "}", limit)
+            saw_token = True
+            prev_ident = ""
+            continue
+        if ch == "[":
+            pos = _skip_balanced(clean, pos, "[", "]", limit)
+            saw_token = True
+            prev_ident = ""
+            continue
+        if ch == '"':
+            end_q = clean.find('"', pos + 1, limit)
+            if end_q == -1:
+                return None
+            pos = end_q + 1
+            saw_token = True
+            prev_ident = ""
+            continue
+        if ch == "<":
+            depth += 1
+            pos += 1
+            saw_token = True
+            prev_ident = ""
+            continue
+        if ch == ">":
+            depth -= 1
+            pos += 1
+            prev_ident = ""
+            continue
+        m_ident = JS_IDENT_RE.match(clean, pos)
+        if m_ident:
+            word = m_ident.group(0)
+            if word in _TS_CALL_TYPE_DISALLOWED_KEYWORDS:
+                return None
+            if (
+                prev_ident
+                and prev_ident not in _TS_CALL_TYPE_ALLOWED_PAREN_PREFIX
+                and word not in _TS_CALL_TYPE_INFIX_WORDS
+            ):
+                return None
+            if word == "extends":
+                saw_extends = True
+            saw_token = True
+            prev_ident = word
+            pos = m_ident.end()
+            continue
+        saw_token = True
+        prev_ident = ""
+        pos += 1
+    if depth != 0 or not saw_token:
+        return None
+    after_ws = _skip_ws(clean, pos, limit)
+    if after_ws < limit and clean[after_ws] == "(":
+        return pos
+    return None
+
+
 def _is_ts_func_initializer(clean: str, pos: int, limit: int) -> bool:
     """Return True if expression at `pos` (right after `=`) is a function, arrow function, or React memo/forwardRef wrapper."""
     p = _skip_ws(clean, pos, limit)
@@ -1048,9 +1188,12 @@ def _is_ts_func_initializer(clean: str, pos: int, limit: int) -> bool:
                 callee = ""
         if callee in ("memo", "forwardRef"):
             if after_callee < limit and clean[after_callee] == "<":
-                after_callee = _skip_ws(
-                    clean, _skip_angles(clean, after_callee, limit), limit
+                after_type_args = _try_skip_ts_call_type_args(
+                    clean, after_callee, limit
                 )
+                if after_type_args is None:
+                    return False
+                after_callee = _skip_ws(clean, after_type_args, limit)
             if after_callee < limit and clean[after_callee] == "(":
                 return True
     if p < limit and clean[p] == "<":
@@ -1085,18 +1228,25 @@ def _scan_ts_initializer(clean: str, pos: int, limit: int) -> tuple[int, int]:
             return last_end, pos
         if not expect_cont and ch == "@":
             return last_end, pos
-        if saw_nl and not expect_cont and ch not in ".([?+-*|&:<":
+        type_args_end = (
+            _try_skip_ts_call_type_args(clean, pos, limit)
+            if (not expect_cont and ch == "<")
+            else None
+        )
+        if (
+            saw_nl
+            and not expect_cont
+            and type_args_end is None
+            and ch not in ".([?+-*|&:"
+        ):
             m_kw = JS_IDENT_RE.match(clean, pos)
             if not (m_kw and m_kw.group(0) in {"as", "satisfies", "in", "instanceof"}):
                 return last_end, pos
-        if not expect_cont and ch == "<":
-            after_ang = _skip_angles(clean, pos, limit)
-            after_ang_ws = _skip_ws(clean, after_ang, limit)
-            if after_ang > pos and after_ang_ws < limit and clean[after_ang_ws] == "(":
-                last_end = after_ang - 1
-                pos = after_ang
-                expect_cont = False
-                continue
+        if type_args_end is not None:
+            last_end = type_args_end - 1
+            pos = type_args_end
+            expect_cont = False
+            continue
         if ch == "{":
             end_b = _skip_balanced(clean, pos, "{", "}", limit)
             last_end = end_b - 1
@@ -1115,6 +1265,24 @@ def _scan_ts_initializer(clean: str, pos: int, limit: int) -> tuple[int, int]:
             pos = end_k
             expect_cont = False
             continue
+        if clean[pos : pos + 2] == "/>":
+            last_end = pos + 1
+            pos += 2
+            expect_cont = False
+            continue
+        if clean[pos : pos + 2] == "</":
+            gt_pos = pos + 2
+            while gt_pos < limit and (
+                clean[gt_pos].isalnum()
+                or clean[gt_pos] in ("_", "$", ".", "-", ":")
+                or clean[gt_pos].isspace()
+            ):
+                gt_pos += 1
+            if gt_pos < limit and clean[gt_pos] == ">":
+                last_end = gt_pos
+                pos = gt_pos + 1
+                expect_cont = False
+                continue
         if clean[pos : pos + 2] == "=>":
             last_end = pos + 1
             pos += 2
