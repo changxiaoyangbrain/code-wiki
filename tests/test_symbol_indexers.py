@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""Multi-language zero-dependency symbol engine & validator integration tests."""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "skills" / "code-wiki" / "scripts"
+VALIDATOR_PATH = SCRIPTS_DIR / "verify_code_wiki_links.py"
+
+
+def _load_symbol_indexers():
+    scripts_str = str(SCRIPTS_DIR)
+    if scripts_str not in sys.path:
+        sys.path.insert(0, scripts_str)
+    return importlib.import_module("symbol_indexers")
+
+
+def _load_validator():
+    spec = importlib.util.spec_from_file_location("verify_code_wiki_links", VALIDATOR_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_typescript_tsx_symbols_and_object_return_types(tmp_path: Path) -> None:
+    si = _load_symbol_indexers()
+
+    expected_exts = {
+        ".py",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".go",
+        ".rs",
+        ".java",
+    }
+    assert si.SUPPORTED_SYMBOL_EXTENSIONS == frozenset(expected_exts)
+    for ext in expected_exts:
+        assert si.supports_symbol_indexing(Path(f"sample{ext}"))
+    for non_ext in (".md", ".json", ".mmd", ".yaml", ".txt"):
+        assert not si.supports_symbol_indexing(Path(f"sample{non_ext}"))
+
+    tsx_file = tmp_path / "order.tsx"
+    tsx_file.write_text(
+        "// Order module\n"
+        "export async function fetchOrder<T extends { id: string }>(\n"
+        "  opts: { retry: boolean }\n"
+        "): Promise<{ ok: boolean }> {\n"
+        "  return { ok: opts.retry };\n"
+        "}\n"
+        "\n"
+        "@Injectable()\n"
+        "export class OrderController {\n"
+        "  async create(payload: { item: string }): Promise<{ id: string }> {\n"
+        "    return { id: payload.item };\n"
+        "  }\n"
+        "\n"
+        "  get count(): number {\n"
+        "    return 1;\n"
+        "  }\n"
+        "\n"
+        "  arrow = () => {\n"
+        "    return 'ready';\n"
+        "  };\n"
+        "}\n"
+        "\n"
+        "export interface OrderDto {\n"
+        "  id: string;\n"
+        "}\n"
+        "\n"
+        "export type OrderId = string & {\n"
+        '  readonly __brand: "OrderId";\n'
+        "};\n"
+        "\n"
+        "export enum Status {\n"
+        '  Pending = "PENDING",\n'
+        '  Done = "DONE",\n'
+        "}\n"
+        "\n"
+        "export const OrderCard = ({ id }: { id: string }) => {\n"
+        '  return <div className="order-card">{id}</div>;\n'
+        "};\n"
+        "\n"
+        "export const MAX_RETRIES = 3;\n",
+        encoding="utf-8",
+    )
+
+    cache: dict[Path, object] = {}
+    idx = si.load_file_symbols(tsx_file, cache)
+    assert idx.parse_error is None
+    assert idx.symbols["fetchOrder"] == [(2, 6)]
+    assert idx.symbols["OrderController"] == [(8, 21)]
+    assert idx.symbols["create"] == [(10, 12)]
+    assert idx.symbols["OrderController.create"] == [(10, 12)]
+    assert idx.symbols["count"] == [(14, 16)]
+    assert idx.symbols["OrderController.count"] == [(14, 16)]
+    assert idx.symbols["arrow"] == [(18, 20)]
+    assert idx.symbols["OrderController.arrow"] == [(18, 20)]
+    assert idx.symbols["OrderDto"] == [(23, 25)]
+    assert idx.symbols["OrderId"] == [(27, 29)]
+    assert idx.symbols["Status"] == [(31, 34)]
+    assert idx.symbols["OrderCard"] == [(36, 38)]
+    assert idx.symbols["MAX_RETRIES"] == [(40, 40)]
+
+    compact_file = tmp_path / "compact.ts"
+    compact_file.write_text(
+        "@Injectable() export class CompactCtrl { async create() {} get count() { return 1; } arrow = () => {} afterArrow() {} }\n",
+        encoding="utf-8",
+    )
+    compact_idx = si.load_file_symbols(compact_file, {})
+    for sym in (
+        "CompactCtrl",
+        "CompactCtrl.create",
+        "CompactCtrl.count",
+        "CompactCtrl.arrow",
+        "CompactCtrl.afterArrow",
+    ):
+        assert compact_idx.symbols.get(sym) == [(1, 1)], f"Missing {sym} in {compact_idx.symbols}"
+
+
+def test_go_functions_pointer_receivers_types_and_consts(tmp_path: Path) -> None:
+    si = _load_symbol_indexers()
+
+    go_file = tmp_path / "server.go"
+    go_file.write_text(
+        "package server\n"
+        "\n"
+        "type Server[T any] struct {\n"
+        "\taddr string\n"
+        "}\n"
+        "\n"
+        "type Handler interface {\n"
+        "\tServe() error\n"
+        "}\n"
+        "\n"
+        "const (\n"
+        "\tMaxConn = 100\n"
+        ")\n"
+        "\n"
+        "func NewServer(addr string) *Server[string] {\n"
+        "\treturn &Server[string]{addr: addr}\n"
+        "}\n"
+        "\n"
+        "func (s *Server[T]) Start(port int) error {\n"
+        "\treturn nil\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    idx = si.load_file_symbols(go_file, {})
+    assert idx.parse_error is None
+    assert idx.symbols["Server"] == [(3, 5)]
+    assert idx.symbols["Handler"] == [(7, 9)]
+    assert idx.symbols["MaxConn"] == [(12, 12)]
+    assert idx.symbols["NewServer"] == [(15, 17)]
+    assert idx.symbols["Start"] == [(19, 21)]
+    assert idx.symbols["Server.Start"] == [(19, 21)]
+
+
+def test_rust_lifetimes_nested_comments_raw_strings_and_impl_blocks(
+    tmp_path: Path,
+) -> None:
+    si = _load_symbol_indexers()
+
+    rs_file = tmp_path / "engine.rs"
+    rs_file.write_text(
+        "#[derive(Debug)]\n"
+        "pub struct Engine<'a> {\n"
+        "    pub name: &'a str,\n"
+        "}\n"
+        "\n"
+        "pub enum Mode {\n"
+        "    Fast,\n"
+        "    Safe,\n"
+        "}\n"
+        "\n"
+        "pub trait Runner {\n"
+        "    fn is_ready(&self) -> bool;\n"
+        "}\n"
+        "\n"
+        "pub async fn bootstrap<'a>(name: &'a str) -> Engine<'a> {\n"
+        "    Engine { name }\n"
+        "}\n"
+        "\n"
+        "impl<'a> Runner for Engine<'a> {\n"
+        "    pub fn execute(&'a self) -> &'a str {\n"
+        '        let s = r#"{"unbalanced"#;\n'
+        "        /* outer /* inner { */ */\n"
+        "        let _ = s;\n"
+        '        "ok"\n'
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    idx = si.load_file_symbols(rs_file, {})
+    assert idx.parse_error is None
+    assert idx.symbols["Engine"] == [(1, 4)]
+    assert idx.symbols["Mode"] == [(6, 9)]
+    assert idx.symbols["Runner"] == [(11, 13)]
+    assert idx.symbols["bootstrap"] == [(15, 17)]
+    assert idx.symbols["execute"] == [(20, 25)]
+    assert idx.symbols["Engine.execute"] == [(20, 25)]
+    assert idx.symbols["Engine::execute"] == [(20, 25)]
+
+
+def test_java_annotations_classes_records_interfaces_and_methods(
+    tmp_path: Path,
+) -> None:
+    si = _load_symbol_indexers()
+
+    java_file = tmp_path / "BillingResource.java"
+    java_file.write_text(
+        "package com.example.billing;\n"
+        "\n"
+        "public interface PaymentGateway {\n"
+        "    boolean ping();\n"
+        "}\n"
+        "\n"
+        "@RestController\n"
+        "public class BillingResource {\n"
+        "    public static final int MAX_ATTEMPTS = 5;\n"
+        "\n"
+        '    @PostMapping("/charge")\n'
+        "    public Response chargeCard(ChargeRequest req) {\n"
+        "        return new Response(true);\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "public record ChargeRequest(String cardId, int cents) {\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    idx = si.load_file_symbols(java_file, {})
+    assert idx.parse_error is None
+    assert idx.symbols["PaymentGateway"] == [(3, 5)]
+    assert idx.symbols["BillingResource"] == [(7, 15)]
+    assert idx.symbols["MAX_ATTEMPTS"] == [(9, 9)]
+    assert idx.symbols["BillingResource.MAX_ATTEMPTS"] == [(9, 9)]
+    assert idx.symbols["chargeCard"] == [(11, 14)]
+    assert idx.symbols["BillingResource.chargeCard"] == [(11, 14)]
+    assert idx.symbols["ChargeRequest"] == [(17, 18)]
+
+
+def test_lexer_ignores_braces_in_strings_templates_regexes_and_rust_lifetimes(
+    tmp_path: Path,
+) -> None:
+    si = _load_symbol_indexers()
+
+    mjs_file = tmp_path / "hazards.mjs"
+    mjs_file.write_text(
+        "export function sanitizeInput(raw) {\n"
+        "  const pattern = /foo{1,2}\\/\\*/g;\n"
+        '  const msg = `hello ${"{world}"}`;\n'
+        '  return msg.replace(pattern, "");\n'
+        "}\n"
+        "\n"
+        "export function afterJsHazards() {\n"
+        "  return true;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    mjs_idx = si.load_file_symbols(mjs_file, {})
+    assert mjs_idx.symbols["sanitizeInput"] == [(1, 5)]
+    assert mjs_idx.symbols["afterJsHazards"] == [(7, 9)]
+
+    go_file = tmp_path / "hazards.go"
+    go_file.write_text(
+        "package main\n"
+        "\n"
+        "func rawBrace() string {\n"
+        "\treturn `{`\n"
+        "}\n"
+        "\n"
+        "func AfterGoHazard() int {\n"
+        "\treturn 42\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    go_idx = si.load_file_symbols(go_file, {})
+    assert go_idx.symbols["rawBrace"] == [(3, 5)]
+    assert go_idx.symbols["AfterGoHazard"] == [(7, 9)]
+
+    java_file = tmp_path / "Hazards.java"
+    java_file.write_text(
+        "public class Hazards {\n"
+        "    public String textBlock() {\n"
+        '        return """\n'
+        "{\n"
+        '""";\n'
+        "    }\n"
+        "\n"
+        "    public int afterJavaHazard() {\n"
+        "        return 7;\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    java_idx = si.load_file_symbols(java_file, {})
+    assert java_idx.symbols["Hazards.textBlock"] == [(2, 6)]
+    assert java_idx.symbols["Hazards.afterJavaHazard"] == [(8, 10)]
+
+    rs_file = tmp_path / "hazards.rs"
+    rs_file.write_text(
+        "pub fn lifetime_and_char<'a>(input: &'a str) -> char {\n"
+        "    let brace = '{';\n"
+        "    let _ = input;\n"
+        "    brace\n"
+        "}\n"
+        "\n"
+        "pub fn after_rust_hazard<'a>(x: &'a str) -> &'a str {\n"
+        "    x\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    rs_idx = si.load_file_symbols(rs_file, {})
+    assert rs_idx.symbols["lifetime_and_char"] == [(1, 5)]
+    assert rs_idx.symbols["after_rust_hazard"] == [(7, 9)]
+
+
+def test_validator_enforces_multilang_explicit_and_implicit_symbol_drift_and_intra_wiki_exclusion(
+    tmp_path: Path,
+) -> None:
+    si = _load_symbol_indexers()
+    validator = _load_validator()
+
+    # Backward-compatibility aliases required by v0.1.0 contract
+    assert validator._PythonSymbolIndex is si.SymbolIndex
+    assert validator._load_python_symbols is si.load_file_symbols
+
+    (tmp_path / "handbook").mkdir(parents=True)
+    (tmp_path / "web").mkdir(parents=True)
+    (tmp_path / "svc").mkdir(parents=True)
+    (tmp_path / "engine").mkdir(parents=True)
+    (tmp_path / "billing").mkdir(parents=True)
+
+    tsx_src = tmp_path / "web" / "OrderCard.tsx"
+    tsx_src.write_text(
+        "export const OrderCard = ({ id }: { id: string }) => {\n"
+        "  return <div>{id}</div>;\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    go_src = tmp_path / "svc" / "server.go"
+    go_src.write_text(
+        "package svc\n\n"
+        "type Server struct{}\n\n"
+        "func (s *Server) Start() error {\n"
+        "\treturn nil\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    rs_src = tmp_path / "engine" / "lib.rs"
+    rs_src.write_text(
+        "pub struct Engine;\n\n"
+        "impl Engine {\n"
+        "    pub fn execute(&self) -> bool {\n"
+        "        true\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    java_src = tmp_path / "billing" / "BillingResource.java"
+    java_src.write_text(
+        "public class BillingResource {\n"
+        "    public boolean chargeCard() {\n"
+        "        return true;\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    readme_md = tmp_path / "README.md"
+    readme_md.write_text("# Demo Polyglot Repo\n", encoding="utf-8")
+
+    pipeline_md = tmp_path / "handbook" / "01-pipeline.md"
+    pipeline_md.write_text(
+        "# Flow 01\n\n"
+        "> **Code Wiki Baseline**: commit `0000000` (Updated: `2026-12-30`)\n\n"
+        "```mermaid\nflowchart LR\n  A --> B\n```\n",
+        encoding="utf-8",
+    )
+
+    arch_md = tmp_path / "handbook" / "architecture.md"
+    arch_md.write_text(
+        "# Architecture\n\n"
+        "> **Code Wiki Baseline**: commit `0000000` (Updated: `2026-12-30`)\n\n"
+        "```mermaid\nflowchart LR\n  Web --> Svc --> Engine --> Billing\n```\n\n"
+        "- Intra-wiki flow: [Flow 01](./01-pipeline.md)\n"
+        "- Intra-wiki readme: [README](../README.md)\n"
+        '- TSX explicit: [OrderCard.tsx](../web/OrderCard.tsx#L1-L3 "symbol:OrderCard")\n'
+        "- Go implicit backtick: [server.go](../svc/server.go#L5-L7) invokes `Server.Start`\n"
+        "- Rust implicit label: [`Engine::execute`](../engine/lib.rs#L4-L6)\n"
+        '- Java explicit: [BillingResource.java](../billing/BillingResource.java#L2-L4 "symbol:BillingResource.chargeCard")\n',
+        encoding="utf-8",
+    )
+
+    codemap_json = tmp_path / "handbook" / "codemap.json"
+    codemap_json.write_text(
+        json.dumps(
+            {
+                "title": "Polyglot Trace",
+                "traces": [
+                    {
+                        "id": 1,
+                        "locations": [
+                            {
+                                "id": "1a",
+                                "path": "web/OrderCard.tsx",
+                                "lineNumber": 1,
+                                "symbol": "OrderCard",
+                            },
+                            {
+                                "id": "1b",
+                                "path": "svc/server.go",
+                                "lineNumber": 5,
+                                "symbol": "Server.Start",
+                            },
+                            {
+                                "id": "1c",
+                                "path": "engine/lib.rs",
+                                "lineNumber": 4,
+                                "symbol": "Engine::execute",
+                            },
+                            {
+                                "id": "1d",
+                                "path": "billing/BillingResource.java",
+                                "lineNumber": 2,
+                                "symbol": "BillingResource.chargeCard",
+                            },
+                        ],
+                    }
+                ],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    (tmp_path / ".code-wiki.json").write_text(
+        json.dumps(
+            {
+                "core_pages": ["handbook/architecture.md", "handbook/01-pipeline.md"],
+                "support_files": ["handbook/codemap.json", "README.md"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "ci@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "CI"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+    sha = subprocess.check_output(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=tmp_path, text=True
+    ).strip()
+
+    for md in (arch_md, pipeline_md):
+        md.write_text(md.read_text(encoding="utf-8").replace("0000000", sha), encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "pin baseline"], cwd=tmp_path, check=True, capture_output=True
+    )
+
+    # 1. Valid multi-language symbols pass both via API and Any-CWD CLI execution
+    assert validator.verify_paths_detailed(tmp_path, skip_git_check=False) == ([], [])
+    cli_res = subprocess.run(
+        [sys.executable, str(VALIDATOR_PATH), "--root", str(tmp_path)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_res.returncode == 0, cli_res.stdout + cli_res.stderr
+
+    # 2. Editing intra-wiki managed .md targets (outside docs/) MUST NOT trigger source-drift
+    pipeline_md.write_text(
+        pipeline_md.read_text(encoding="utf-8") + "\nUpdated prose in sibling flow.\n",
+        encoding="utf-8",
+    )
+    readme_md.write_text("# Demo Polyglot Repo\n\nExtra section.\n", encoding="utf-8")
+    violations, drifts = validator.verify_paths_detailed(tmp_path, skip_git_check=False)
+    assert violations == []
+    assert drifts == []
+
+    # 3. Prepending lines above symbols triggers ast-symbol-drift across Markdown + Codemap
+    pad = "// pad\n" * 15
+    for src in (tsx_src, go_src, rs_src, java_src):
+        src.write_text(pad + src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    drift_violations = validator.verify_paths(tmp_path, skip_git_check=True)
+    arch_drifts = [
+        v for v in drift_violations if v.path == "handbook/architecture.md" and v.rule == "ast-symbol-drift"
+    ]
+    cm_drifts = [
+        v for v in drift_violations if v.path == "handbook/codemap.json" and v.rule == "ast-symbol-drift"
+    ]
+    assert len(arch_drifts) == 4, f"Expected 4 markdown symbol drifts, got: {arch_drifts}"
+    assert len(cm_drifts) == 4, f"Expected 4 codemap symbol drifts, got: {cm_drifts}"
+
+    # 4. NUL bytes in .ts fail closed with ast-parse
+    broken_ts = tmp_path / "web" / "broken.ts"
+    broken_ts.write_bytes(b"export const X = 1;\x00\n")
+    readme_md.write_text(
+        "# Demo\n\n- Broken TS: [broken.ts](./web/broken.ts#L1)\n",
+        encoding="utf-8",
+    )
+    nul_violations = validator.verify_paths(tmp_path, [readme_md], skip_git_check=True)
+    assert [v.rule for v in nul_violations] == ["ast-parse"]

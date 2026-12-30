@@ -350,7 +350,12 @@ def test_skill_md_frontmatter_sdo_and_zero_private_leakage() -> None:
         r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b"
     )
     for path in sorted(REPO_ROOT.rglob("*")):
-        if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts:
+        if (
+            not path.is_file()
+            or ".git" in path.parts
+            or "__pycache__" in path.parts
+            or ".superpowers" in path.parts
+        ):
             continue
         content = path.read_text(encoding="utf-8", errors="ignore")
         assert not rfc1918_re.search(content), f"RFC1918 private IP found in {path}"
@@ -671,18 +676,42 @@ class _StdlibMonkeyPatch:
 
 
 def run_stdlib_selftest() -> int:
-    discovered = [
+    this_file = Path(__file__).resolve()
+    discovered: list[tuple[str, object]] = [
         (name, obj)
         for name, obj in list(globals().items())
         if name.startswith("test_") and callable(obj)
     ]
-    if not discovered:
+
+    failures = 0
+    for test_file in sorted((REPO_ROOT / "tests").glob("test_*.py")):
+        resolved = test_file.resolve()
+        if resolved == this_file:
+            continue
+        mod_name = test_file.stem
+        try:
+            spec = importlib.util.spec_from_file_location(mod_name, resolved)
+            if spec is None or spec.loader is None:
+                raise RuntimeError(f"Unable to load test spec for {resolved}")
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[mod_name] = mod
+            spec.loader.exec_module(mod)
+        except Exception:  # noqa: BLE001
+            failures += 1
+            print(f"FAIL {mod_name}")
+            traceback.print_exc()
+            continue
+
+        for name, obj in vars(mod).items():
+            if name.startswith("test_") and callable(obj):
+                discovered.append((f"{mod_name}::{name}", obj))
+
+    if not discovered and failures == 0:
         print("❌ No test_* functions discovered")
         return 1
 
-    failures = 0
     for name, fn in discovered:
-        sig = inspect.signature(fn)
+        sig = inspect.signature(fn)  # type: ignore[arg-type]
         mp = _StdlibMonkeyPatch()
         try:
             with tempfile.TemporaryDirectory() as td:
@@ -694,7 +723,7 @@ def run_stdlib_selftest() -> int:
                         kwargs[param] = mp
                     else:
                         raise RuntimeError(f"Unsupported fixture {param!r} in {name}")
-                fn(**kwargs)
+                fn(**kwargs)  # type: ignore[operator]
             print(f"PASS {name}")
         except Exception:  # noqa: BLE001
             failures += 1
@@ -703,9 +732,9 @@ def run_stdlib_selftest() -> int:
         finally:
             mp.undo()
 
-    total = len(discovered)
+    total = len(discovered) + (failures if not discovered else 0)
     if failures:
-        print(f"❌ Self-test failed: {failures}/{total} failed")
+        print(f"❌ Self-test failed: {failures}/{max(total, failures)} failed")
         return 1
     print(f"✅ Self-test passed ({total}/{total} passed)")
     return 0

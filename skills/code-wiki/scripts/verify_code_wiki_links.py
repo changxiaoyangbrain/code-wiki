@@ -12,9 +12,10 @@ files, and Codemap (.json) traces using only the Python 3.10+ standard library:
    line bounds, supporting Next.js `[id]` / `(group)` paths and escaped brackets.
 4. Verifies Codemap `.json` schemas, repo-relative `locations[].path`,
    `lineNumber` bounds, and optional `locations[].symbol` bindings.
-5. Parses target `.py` files with Python `ast` to detect shifted functions,
-   classes, methods (`ClassName.method`), and module constants via both explicit
-   `"symbol:..."` link titles and implicit `[label]` / backtick context checks.
+5. Indexes target `.py`, `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.go`,
+   `.rs`, and `.java` files to detect shifted functions, classes, structs,
+   interfaces, methods (`ClassName.method`, `Type::method`), and constants via
+   explicit `"symbol:..."` link titles and implicit `[label]` / backtick context checks.
 6. Emits graded `source-drift` warnings (with GitHub Actions `::warning`
    annotations, exit 0 by default; exit 1 with `--fail-on-drift`) when referenced
    source files change relative to a core page's recorded baseline commit SHA.
@@ -35,6 +36,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from symbol_indexers import (  # noqa: E402
+    SUPPORTED_SYMBOL_EXTENSIONS,
+    SymbolIndex,
+    load_file_symbols,
+    supports_symbol_indexing,
+)
+
 MACHINE_PATH_RE = re.compile(
     r"(/Volumes/|/Users/|/home/[A-Za-z0-9_.-]+/|[A-Za-z]:[\\/]Users[\\/])"
 )
@@ -50,10 +62,12 @@ LINE_ANCHOR_RE = re.compile(r"^L(\d+)(?:-L?(\d+))?$")
 UPPER_CONST_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
 EXPLICIT_SYMBOL_TITLE_RE = re.compile(r"^symbols?:(.*)$")
 LIST_ITEM_RE = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s+")
-IDENT_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+IDENT_TOKEN_RE = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*"
+)
 LINE_NUMBER_TOKEN_RE = re.compile(r"^L\d+$")
 FILE_NAME_IN_CODE_RE = re.compile(
-    r"\b[A-Za-z0-9_.-]+\.(?:py|tsx?|jsx?|json|mmd|md|sh|ya?ml|go|rs|java)\b"
+    r"\b[A-Za-z0-9_.-]+\.(?:py|tsx?|jsx?|[mc]js|json|mmd|md|sh|ya?ml|go|rs|java)\b"
 )
 GLOB_META_RE = re.compile(r"[*?\[\]]")
 IGNORED_SCHEMES = ("http://", "https://", "mailto:", "tel:", "data:", "javascript:")
@@ -90,10 +104,7 @@ class WikiConfig:
     has_config_file: bool = False
 
 
-@dataclass(frozen=True)
-class _PythonSymbolIndex:
-    symbols: dict[str, list[tuple[int, int]]]
-    parse_error: str | None = None
+_PythonSymbolIndex = SymbolIndex
 
 
 def _display_path(repo_root: Path, file_path: Path) -> str:
@@ -560,113 +571,7 @@ def _extract_markdown_link_specs(line: str) -> list[LinkSpec]:
     return specs
 
 
-def _iter_assign_target_names(target: ast.expr) -> list[str]:
-    if isinstance(target, ast.Name):
-        return [target.id]
-    if isinstance(target, (ast.Tuple, ast.List)):
-        names: list[str] = []
-        for elt in target.elts:
-            names.extend(_iter_assign_target_names(elt))
-        return names
-    return []
-
-
-def _node_span(node: ast.AST) -> tuple[int, int]:
-    start = getattr(node, "lineno", 1)
-    decorators = getattr(node, "decorator_list", None) or []
-    for dec in decorators:
-        dec_line = getattr(dec, "lineno", start)
-        if dec_line < start:
-            start = dec_line
-    end = getattr(node, "end_lineno", None) or start
-    return (start, max(start, end))
-
-
-def _load_python_symbols(
-    py_path: Path, cache: dict[Path, _PythonSymbolIndex]
-) -> _PythonSymbolIndex:
-    resolved = py_path.resolve()
-    if resolved in cache:
-        return cache[resolved]
-
-    raw_bytes = resolved.read_bytes()
-    if b"\x00" in raw_bytes:
-        nul_line = raw_bytes.split(b"\x00", 1)[0].count(b"\n") + 1
-        err_index = _PythonSymbolIndex(
-            symbols={},
-            parse_error=f"Python source contains NUL byte (line {nul_line})",
-        )
-        cache[resolved] = err_index
-        return err_index
-
-    source = raw_bytes.decode("utf-8", errors="replace")
-    try:
-        tree = ast.parse(source, filename=str(resolved))
-    except SyntaxError as exc:
-        err_line = f"line {exc.lineno}: " if exc.lineno else ""
-        err_index = _PythonSymbolIndex(
-            symbols={},
-            parse_error=f"Python AST parse failed ({err_line}{exc.msg})",
-        )
-        cache[resolved] = err_index
-        return err_index
-    except ValueError as exc:
-        err_index = _PythonSymbolIndex(
-            symbols={},
-            parse_error=f"Python AST parse failed ({exc})",
-        )
-        cache[resolved] = err_index
-        return err_index
-
-    symbols: dict[str, list[tuple[int, int]]] = {}
-
-    def _record(name: str, span: tuple[int, int]) -> None:
-        bucket = symbols.setdefault(name, [])
-        if span not in bucket:
-            bucket.append(span)
-
-    def _visit_block(stmts: Sequence[ast.stmt], class_prefix: str | None) -> None:
-        for stmt in stmts:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                span = _node_span(stmt)
-                _record(stmt.name, span)
-                if class_prefix:
-                    _record(f"{class_prefix}.{stmt.name}", span)
-                _visit_block(stmt.body, None)
-            elif isinstance(stmt, ast.ClassDef):
-                span = _node_span(stmt)
-                _record(stmt.name, span)
-                qual = f"{class_prefix}.{stmt.name}" if class_prefix else stmt.name
-                if class_prefix:
-                    _record(qual, span)
-                _visit_block(stmt.body, qual)
-            elif class_prefix is None and isinstance(stmt, ast.Assign):
-                span = _node_span(stmt)
-                for tgt in stmt.targets:
-                    for name in _iter_assign_target_names(tgt):
-                        if UPPER_CONST_RE.match(name):
-                            _record(name, span)
-            elif class_prefix is None and isinstance(stmt, ast.AnnAssign):
-                span = _node_span(stmt)
-                for name in _iter_assign_target_names(stmt.target):
-                    if UPPER_CONST_RE.match(name):
-                        _record(name, span)
-            elif isinstance(stmt, ast.If):
-                _visit_block(stmt.body, class_prefix)
-                _visit_block(stmt.orelse, class_prefix)
-            elif isinstance(stmt, ast.Try):
-                _visit_block(stmt.body, class_prefix)
-                for handler in stmt.handlers:
-                    _visit_block(handler.body, class_prefix)
-                _visit_block(stmt.orelse, class_prefix)
-                _visit_block(stmt.finalbody, class_prefix)
-            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-                _visit_block(stmt.body, class_prefix)
-
-    _visit_block(tree.body, None)
-    result = _PythonSymbolIndex(symbols=symbols, parse_error=None)
-    cache[resolved] = result
-    return result
+_load_python_symbols = load_file_symbols
 
 
 def _spans_overlap(a: tuple[int, int], b: tuple[int, int]) -> bool:
@@ -710,6 +615,13 @@ def _extract_backtick_candidate_symbols(
     candidates: list[str] = []
     seen: set[str] = set()
     stem = target_path.stem
+
+    def _push(candidate: str) -> None:
+        if candidate and candidate != stem and not LINE_NUMBER_TOKEN_RE.match(candidate):
+            if candidate not in seen:
+                seen.add(candidate)
+                candidates.append(candidate)
+
     for text in context_lines:
         for match in INLINE_CODE_RE.finditer(text):
             snippet = match.group(2).strip()
@@ -721,16 +633,17 @@ def _extract_backtick_candidate_symbols(
                 continue
             for token_match in IDENT_TOKEN_RE.finditer(snippet):
                 token = token_match.group(0)
-                if token == stem or LINE_NUMBER_TOKEN_RE.match(token):
-                    continue
-                if token not in seen:
-                    seen.add(token)
-                    candidates.append(token)
+                _push(token)
+                if "::" in token:
+                    parts = token.split("::")
+                    if len(parts) >= 2:
+                        _push(f"{parts[-2]}::{parts[-1]}")
+                    _push(parts[-1])
                 if "." in token:
-                    tail = token.rsplit(".", 1)[-1]
-                    if tail != stem and not LINE_NUMBER_TOKEN_RE.match(tail) and tail not in seen:
-                        seen.add(tail)
-                        candidates.append(tail)
+                    parts = token.split(".")
+                    if len(parts) >= 2:
+                        _push(f"{parts[-2]}.{parts[-1]}")
+                    _push(parts[-1])
     return candidates
 
 
@@ -891,6 +804,8 @@ def _verify_markdown_file(
     lines = text.splitlines()
 
     is_core = _is_core_wiki_page(repo_root, file_path, wiki_config)
+    managed_resolved = {p.resolve() for p in wiki_config.targets}
+    supported_exts_str = ", ".join(sorted(SUPPORTED_SYMBOL_EXTENSIONS))
     active_fence_char: str | None = None
     active_fence_len = 0
     active_fence_start = 0
@@ -963,9 +878,9 @@ def _verify_markdown_file(
                         )
                     )
 
-        line_py_anchors: dict[Path, list[tuple[int, int]]] = {}
-        line_py_already_failed: set[Path] = set()
-        line_py_explicitly_satisfied: set[Path] = set()
+        line_sym_anchors: dict[Path, list[tuple[int, int]]] = {}
+        line_sym_already_failed: set[Path] = set()
+        line_sym_explicitly_satisfied: set[Path] = set()
 
         for spec in _extract_markdown_link_specs(line):
             dest = spec.destination
@@ -1016,24 +931,29 @@ def _verify_markdown_file(
                 continue
 
             target_rel = _display_path(repo_root, resolved)
-            if is_core and resolved != file_path.resolve() and not target_rel.startswith("docs/"):
+            if (
+                is_core
+                and resolved != file_path.resolve()
+                and resolved not in managed_resolved
+                and not target_rel.startswith("docs/")
+            ):
                 referenced_sources.setdefault(target_rel, lineno)
 
-            is_py_target = resolved.suffix.lower() == ".py"
-            py_index: _PythonSymbolIndex | None = None
-            if is_py_target:
-                py_index = _load_python_symbols(resolved, ast_cache)
-                if py_index.parse_error is not None:
-                    if resolved not in line_py_already_failed:
+            is_sym_target = supports_symbol_indexing(resolved)
+            sym_index: SymbolIndex | None = None
+            if is_sym_target:
+                sym_index = load_file_symbols(resolved, ast_cache)
+                if sym_index.parse_error is not None:
+                    if resolved not in line_sym_already_failed:
                         violations.append(
                             Violation(
                                 rel,
                                 lineno,
                                 "ast-parse",
-                                f"{target_rel} {py_index.parse_error}",
+                                f"{target_rel} {sym_index.parse_error}",
                             )
                         )
-                        line_py_already_failed.add(resolved)
+                        line_sym_already_failed.add(resolved)
                     continue
 
             anchor_span: tuple[int, int] | None = None
@@ -1061,7 +981,7 @@ def _verify_markdown_file(
                                 f"Line anchor #{anchor_decoded} out of bounds [1, {max_lines}]: {target_part}",
                             )
                         )
-                        line_py_already_failed.add(resolved)
+                        line_sym_already_failed.add(resolved)
                         continue
                     anchor_span = (start_line, end_line)
                 elif anchor_decoded.startswith("L") and any(
@@ -1075,18 +995,18 @@ def _verify_markdown_file(
                             f"Malformed line anchor #{anchor_decoded}: {dest}",
                         )
                     )
-                    line_py_already_failed.add(resolved)
+                    line_sym_already_failed.add(resolved)
                     continue
 
             explicit_syms = _parse_explicit_symbols(spec.title)
             if explicit_syms is not None:
-                if not is_py_target or py_index is None:
+                if not is_sym_target or sym_index is None:
                     violations.append(
                         Violation(
                             rel,
                             lineno,
                             "ast-symbol-drift",
-                            f"Explicit symbol binding is only supported on Python (.py) targets: {dest}",
+                            f"Explicit symbol binding is only supported on ({supported_exts_str}) targets: {dest}",
                         )
                     )
                     continue
@@ -1099,7 +1019,7 @@ def _verify_markdown_file(
                             f"Explicit symbol binding cannot be empty: {spec.title!r}",
                         )
                     )
-                    line_py_already_failed.add(resolved)
+                    line_sym_already_failed.add(resolved)
                     continue
                 if anchor_span is None:
                     violations.append(
@@ -1110,12 +1030,12 @@ def _verify_markdown_file(
                             f"Explicit symbol binding {spec.title!r} requires a #L line anchor: {dest}",
                         )
                     )
-                    line_py_already_failed.add(resolved)
+                    line_sym_already_failed.add(resolved)
                     continue
 
                 explicit_ok = True
                 for sym_name in explicit_syms:
-                    spans = py_index.symbols.get(sym_name)
+                    spans = sym_index.symbols.get(sym_name)
                     if not spans:
                         explicit_ok = False
                         violations.append(
@@ -1126,7 +1046,7 @@ def _verify_markdown_file(
                                 f"Explicit symbol {sym_name!r} not found in {target_rel}",
                             )
                         )
-                        line_py_already_failed.add(resolved)
+                        line_sym_already_failed.add(resolved)
                     elif not any(_spans_overlap(anchor_span, sp) for sp in spans):
                         explicit_ok = False
                         violations.append(
@@ -1137,16 +1057,16 @@ def _verify_markdown_file(
                                 f"Explicit symbol {sym_name!r} is at {_format_spans(spans)}, outside #{anchor_decoded} in {target_rel}",
                             )
                         )
-                        line_py_already_failed.add(resolved)
+                        line_sym_already_failed.add(resolved)
                 if explicit_ok:
-                    line_py_explicitly_satisfied.add(resolved)
+                    line_sym_explicitly_satisfied.add(resolved)
                 continue
 
-            if is_py_target and py_index is not None and anchor_span is not None:
-                line_py_anchors.setdefault(resolved, []).append(anchor_span)
+            if is_sym_target and sym_index is not None and anchor_span is not None:
+                line_sym_anchors.setdefault(resolved, []).append(anchor_span)
                 lbl_sym = _extract_label_symbol(spec.label, resolved)
                 if lbl_sym is not None:
-                    spans = py_index.symbols.get(lbl_sym)
+                    spans = sym_index.symbols.get(lbl_sym)
                     if spans and not any(_spans_overlap(anchor_span, sp) for sp in spans):
                         violations.append(
                             Violation(
@@ -1156,34 +1076,34 @@ def _verify_markdown_file(
                                 f"Link label symbol {lbl_sym!r} is at {_format_spans(spans)}, outside #{anchor_decoded} in {target_rel}",
                             )
                         )
-                        line_py_already_failed.add(resolved)
+                        line_sym_already_failed.add(resolved)
 
-        for py_resolved, anchor_spans in line_py_anchors.items():
+        for sym_resolved, anchor_spans in line_sym_anchors.items():
             if (
-                py_resolved in line_py_already_failed
-                or py_resolved in line_py_explicitly_satisfied
+                sym_resolved in line_sym_already_failed
+                or sym_resolved in line_sym_explicitly_satisfied
             ):
                 continue
-            py_index = _load_python_symbols(py_resolved, ast_cache)
-            if py_index.parse_error is not None:
+            sym_index = load_file_symbols(sym_resolved, ast_cache)
+            if sym_index.parse_error is not None:
                 continue
             context_lines = _collect_list_context_lines(
-                file_path, lines, idx, py_resolved
+                file_path, lines, idx, sym_resolved
             )
-            candidates = _extract_backtick_candidate_symbols(context_lines, py_resolved)
-            matched = [sym for sym in candidates if sym in py_index.symbols]
+            candidates = _extract_backtick_candidate_symbols(context_lines, sym_resolved)
+            matched = [sym for sym in candidates if sym in sym_index.symbols]
             if not matched:
                 continue
             has_overlap = any(
                 _spans_overlap(anchor_sp, sym_sp)
                 for sym in matched
-                for sym_sp in py_index.symbols[sym]
+                for sym_sp in sym_index.symbols[sym]
                 for anchor_sp in anchor_spans
             )
             if not has_overlap:
-                py_rel = _display_path(repo_root, py_resolved)
+                sym_rel = _display_path(repo_root, sym_resolved)
                 actual_desc = "; ".join(
-                    f"{sym} ({_format_spans(py_index.symbols[sym])})"
+                    f"{sym} ({_format_spans(sym_index.symbols[sym])})"
                     for sym in matched
                 )
                 violations.append(
@@ -1191,7 +1111,7 @@ def _verify_markdown_file(
                         rel,
                         lineno,
                         "ast-symbol-drift",
-                        f"Context symbols outside {py_rel} anchor {_format_spans(anchor_spans)}; actual spans: {actual_desc}",
+                        f"Context symbols outside {sym_rel} anchor {_format_spans(anchor_spans)}; actual spans: {actual_desc}",
                     )
                 )
 
@@ -1435,29 +1355,30 @@ def _verify_codemap_file(
                         )
                     )
                     continue
-                if resolved.suffix.lower() != ".py":
+                if not supports_symbol_indexing(resolved):
+                    supported_exts_str = ", ".join(sorted(SUPPORTED_SYMBOL_EXTENSIONS))
                     violations.append(
                         Violation(
                             rel,
                             1,
                             "ast-symbol-drift",
-                            f"location {loc_id} symbol binding is only supported on .py targets: {loc_path}",
+                            f"location {loc_id} symbol binding is only supported on ({supported_exts_str}) targets: {loc_path}",
                         )
                     )
                     continue
-                py_index = _load_python_symbols(resolved, ast_cache)
-                if py_index.parse_error is not None:
+                sym_index = load_file_symbols(resolved, ast_cache)
+                if sym_index.parse_error is not None:
                     violations.append(
                         Violation(
                             rel,
                             1,
                             "ast-parse",
-                            f"location {loc_id} {loc_path} {py_index.parse_error}",
+                            f"location {loc_id} {loc_path} {sym_index.parse_error}",
                         )
                     )
                     continue
                 sym_clean = loc_symbol.strip()
-                spans = py_index.symbols.get(sym_clean)
+                spans = sym_index.symbols.get(sym_clean)
                 if not spans:
                     violations.append(
                         Violation(
