@@ -2,19 +2,20 @@
 
 [English](./README.md) | 简体中文
 
-零依赖 **Code Wiki** 活文档技能包与可复用 GitHub Action，面向主流 AI 编程助手（Antigravity、Claude Code、Codex、Cursor、Gemini CLI、Copilot CLI）。
+零依赖 **Code Wiki** 活文档技能包、统一命令行工具、单文件交互式 HTML 门户导出器与可复用 GitHub Action，面向主流 AI 编程助手（Antigravity、Claude Code、Codex、Cursor、Gemini CLI、Copilot CLI）。
 
-让仓库内的架构总览与核心业务流程文档始终与真实源码保持同步——**无需外发任何私有代码，也无需安装任何第三方运行时依赖包**。
+让仓库内的架构总览与核心业务流程文档跨 Python、TypeScript/JavaScript、Go、Rust 与 Java 始终与真实源码保持同步——**无需外发任何私有代码，也无需安装任何第三方运行时依赖包**。
 
 ---
 
 ## 核心特性
 
-- **零运行时依赖（纯 Python 3.10+ 标准库）** — 本地、`ubuntu-latest` 或离线内网自托管 Docker 容器中均可在 2 秒内跑完，零 `pip install`、零 `npm install` 开销。
-- **Python `ast` 双模符号锚点核对（防函数下移静默漂移）** — 使用标准库 `ast` 解析目标 `.py` 文件，校验函数、`async def`、类、`ClassName.method` 及全大写模块常量的真实定义区间是否仍与 `#L<起始>-L<结束>` 锚点重合（同时支持链接标签/反引号隐式自动核对与 `"symbol:Class.method"` 显式强锁）。
-- **提交基线 `source-drift` 分级预警** — 追踪每篇核心活文档顶部的基准提交 SHA（同时支持中文 `Code Wiki 基线` 与英文 `Code Wiki Baseline` 标头）：常规业务代码小修时输出 GitHub Actions `::warning` 黄灯注解且不阻塞合并；执行文档刷新收口时可通过 `--fail-on-drift` 升级为红灯强校验。
-- **跨平台链接、Mermaid 图与 Codemap 守卫** — 强制核心页面包含闭合的 ` ```mermaid ` 图表，拦截 macOS / Linux / Windows 开发机用户目录硬编码路径，拒绝裸目录链接，兼容 Next.js `[id]` 动态路由与 `(group)` 路由组括号，并校验 Codemap `.json` 调用链坐标。
-- **安全联动公开版 `codewiki.google`** — 规范 AI 助手仅针对公开上游开源依赖查阅 `https://codewiki.google/github.com/<owner>/<repo>`，严防私有仓库代码或内部配置外泄。
+- **零运行时依赖（纯 Python 3.10+ 标准库）** — 本地、`ubuntu-latest` 或离线内网自托管 Docker 容器中均可秒级跑完 5 大子命令，零 `pip install`、零 `npm install` 开销。
+- **多语言零依赖符号锚点引擎（覆盖 5 大语言生态 / 10 种扩展名）** — 原生解析 Python（`.py`）、TypeScript/JavaScript（`.ts`、`.tsx`、`.js`、`.jsx`、`.mjs`、`.cjs`）、Go（`.go`）、Rust（`.rs`）与 Java（`.java`）的函数、类、方法、接口、结构体、Trait、枚举与常量定义区间，防止代码增删导致 `#L<起始>-L<结束>` 锚点静默漂移（同时支持隐式标签/反引号核对与 `"symbol:Type.method"` 显式强锁）。
+- **冷启动仓库扫描与一键自举初始化（`scan` & `init`）** — 自动遵循 `.gitignore` 盘点陌生仓库的语言分布、顶层目录、高优先级入口/路由以及真实 `#L` 符号蓝图；一条 `init` 命令即可生成 `.code-wiki.json` 与自校验零违规的 `docs/architecture.md` 骨架。
+- **源码→活文档反向影响面分析（`impact`）** — 将本地未提交改动、`--files` 指定文件或 PR `--git-range` 变更精确反查至受影响的活文档章节、行号与 `#L` 符号锚点，并支持输出可直接写入 `$GITHUB_STEP_SUMMARY` 的 Markdown 汇总表。
+- **零 XSS 单文件交互式 HTML Wiki 门户（`export`）** — 导出一份独立离线可用的三栏交互式 HTML 阅读器（活文档阅读、Codemap 调用链、源码反向索引、Mermaid 缩放与源码切换、亮/暗主题）。默认不内嵌源码正文以保障企业级机密安全，支持通过 `--embed-source` 按需开启行内代码抽屉，并支持 `--no-cdn` 或内联本地 Mermaid 脚本实现纯离线渲染。
+- **提交基线 `source-drift` 分级预警与安全联动 `codewiki.google`** — 常规代码修改输出 GitHub Actions `::warning` 黄灯提示而不阻塞合并，文档收口时通过 `--fail-on-drift` 升级为红灯强门禁；同时规范 AI 助手仅对公开上游开源依赖访问 `https://codewiki.google/github.com/<owner>/<repo>`。
 
 ---
 
@@ -32,14 +33,14 @@ curl -fsSL https://raw.githubusercontent.com/changxiaoyangbrain/code-wiki/main/i
 ```
 *（追加 `--claude` 可同时安装至 `~/.claude/skills/code-wiki`。）*
 
-或者直接安装到指定项目仓库（`<repo>/.agents/skills/code-wiki`），随 Git 提交共享给团队所有成员：
+或者直接安装到指定项目仓库（`<repo>/.agents/skills/code-wiki`），将全部 5 个脚本随 Git 提交共享给团队成员：
 ```bash
 curl -fsSL https://raw.githubusercontent.com/changxiaoyangbrain/code-wiki/main/install.sh | bash -s -- --project path/to/your-repo
 ```
 
 ---
 
-## 可复用 GitHub Action（一行接入 PR 自动门禁）
+## 可复用 GitHub Action（一行接入 PR 自动门禁与门户导出）
 
 在任意仓库中新建 `.github/workflows/code-wiki.yml`，同时支持 GitHub 官方 `ubuntu-latest` 与内网自托管 Linux 容器 Runner：
 
@@ -65,7 +66,9 @@ jobs:
 
       - uses: changxiaoyangbrain/code-wiki@v1
         with:
-          fail-on-drift: "false" # 源码变更默认发 ::warning 提示；死链、#L 越界或 AST 符号漂移则红灯拦截
+          fail-on-drift: "false" # 源码变更默认发 ::warning 提示；死链、#L 越界或符号漂移则红灯拦截
+          impact-range: "${{ github.event.pull_request.base.sha || github.event.before }}...${{ github.sha }}"
+          export-html: "${{ runner.temp }}/code-wiki-portal.html"
 ```
 
 | 输入参数 | 默认值 | 说明 |
@@ -75,29 +78,37 @@ jobs:
 | `paths` | `""` | 可选显式待校验文件列表（支持引号包裹含空格路径）。 |
 | `fail-on-drift` | `"false"` | 是否将 `source-drift` 源码漂移提示升级为退出码 `1`（`"true"` 或 `"false"`）。 |
 | `skip-git-check` | `"false"` | 是否跳过 Git 基线提交存在性与源码漂移检查（`"true"` 或 `"false"`）。 |
+| `impact-range` | `""` | 可选 Git 变更区间（如 `base..head` 或 `base...head`）；即使 `verify` 失败也会执行并将反向影响 Markdown 报表追加至 `$GITHUB_STEP_SUMMARY`。 |
+| `export-html` | `""` | 可选 HTML 导出路径；仅当 `verify` 校验通过后生成单文件交互式 Code Wiki 门户。 |
+| `embed-source` | `"false"` | 启用 `export-html` 时是否内嵌被引用 `#L` 区间的源码片段（`"true"` 或 `"false"`，默认不内嵌源码）。 |
 
 ---
 
-## 活文档编写规范
+## 活文档编写与多语言符号锚点规范
 
-每篇核心活文档需在一级标题下方声明基准提交 SHA，包含至少一个闭合的 ` ```mermaid ` 图表，并使用指向具体普通文件的相对路径链接：
+每篇核心活文档需在一级标题下方声明基准提交 SHA，包含至少一个闭合的 ` ```mermaid ` 图表，并使用指向具体普通文件的相对路径链接与多语言 `"symbol:..."` / `"symbols:..."` 符号强锁：
 
 ````markdown
-# 流程 01：订单创建与提交流程
+# 流程 01：跨语言订单创建与结算链路
 
-> **Code Wiki 基线**：基于提交 `a1b2c3d`（更新日期：`2026-12-29`）核验生成。
+> **Code Wiki 基线**：基于提交 `a1b2c3d`（更新日期：`2026-12-30`）核验生成。
 
 ## 端到端时序图
 ```mermaid
 sequenceDiagram
-    participant Web as 前端页面
-    participant API as 后端服务
-    Web->>API: POST /api/orders
+    participant Web as TSX 结算页面
+    participant GW as Go API 网关
+    participant Py as Python 计费服务
+    Web->>GW: POST /api/orders
+    GW->>Py: ChargeOrder()
 ```
 
 ## 关键源码定位
-- 路由入口：[routes.py](../../src/orders/routes.py#L18-L64)
-- Python AST 显式符号强锁：[service.py](../../src/orders/service.py#L42-L98 "symbol:OrderService.create_order")
+- TSX 页面组件：[page.tsx](../../web/app/orders/[id]/page.tsx#L12-L48 "symbol:OrderDetailPage")
+- Go 网关处理器：[server.go](../../cmd/gateway/server.go#L35-L79 "symbol:Gateway.HandleOrder")
+- Rust 风控引擎：[engine.rs](../../crates/risk/src/engine.rs#L24-L62 "symbol:RiskEngine::evaluate")
+- Java 账本客户端：[LedgerClient.java](../../java/ledger/LedgerClient.java#L18-L54 "symbol:LedgerClient.recordEntry")
+- Python 计费服务：[service.py](../../src/billing/service.py#L42-L98 "symbols:BillingService.charge,MAX_RETRY_COUNT")
 ````
 
 ---
@@ -106,7 +117,7 @@ sequenceDiagram
 
 开箱默认情况下，`code-wiki` 会自动发现仓库中的 `docs/architecture.md`（或 `docs/design/architecture.md`）以及 `docs/flows/`（或 `docs/core-business-flows/`）。
 
-若项目采用自定义文档目录，或希望拦截已下线的旧域名/旧配置写法，可在仓库根目录放置 `.code-wiki.json`：
+若项目采用自定义文档目录，或希望拦截已下线的旧域名/旧配置写法，可在仓库根目录放置 `.code-wiki.json`（或通过 `code_wiki.py init` 自动生成）：
 
 ```json
 {
@@ -115,7 +126,7 @@ sequenceDiagram
     "docs/flows/[0-9][0-9]-*.md"
   ],
   "support_files": [
-    "docs/flows/README.md",
+    "docs/flows/README*.md",
     "docs/flows/diagrams/*.mmd",
     "docs/flows/codemaps/*.json"
   ],
@@ -130,20 +141,32 @@ sequenceDiagram
 
 ---
 
-## 命令行用法与自测
+## 统一命令行用法与自测
 
-直接在任意仓库上运行内置校验脚本：
+直接在任意仓库上运行统一 CLI（`code_wiki.py`）：
 ```bash
-# 日常分级门禁模式（死链 / #L 越界 / AST 符号偏移 -> 退出码 1；关联源码变更 -> 黄灯提示 + 退出码 0）
-python3 skills/code-wiki/scripts/verify_code_wiki_links.py --root path/to/repo
+# 1. 冷启动扫描仓库语言分布、核心入口与 #L 符号蓝图（支持 markdown / json）
+python3 skills/code-wiki/scripts/code_wiki.py scan --root path/to/repo --format markdown
 
-# 活文档刷新收口严格模式（关联源码变更同样升级为退出码 1，要求 0 违规 + 0 漂移）
-python3 skills/code-wiki/scripts/verify_code_wiki_links.py --root path/to/repo --fail-on-drift
+# 2. 一键初始化 .code-wiki.json 与自校验通过的 docs/architecture.md 骨架
+python3 skills/code-wiki/scripts/code_wiki.py init --root path/to/repo
+
+# 3. 校验死链、#L 行号、多语言符号区间、Mermaid 图、Codemap 与提交基线漂移
+python3 skills/code-wiki/scripts/code_wiki.py verify --root path/to/repo
+python3 skills/code-wiki/scripts/code_wiki.py verify --root path/to/repo --fail-on-drift
+
+# 4. 反查本地改动或指定 Git 区间影响的活文档章节
+python3 skills/code-wiki/scripts/code_wiki.py impact --root path/to/repo
+python3 skills/code-wiki/scripts/code_wiki.py impact --root path/to/repo --git-range main...HEAD --format markdown
+
+# 5. 导出零 XSS 单文件交互式 HTML 门户（默认不嵌源码，加 --embed-source 开启代码预览抽屉）
+python3 skills/code-wiki/scripts/code_wiki.py export --root path/to/repo --output code-wiki.html
 ```
+*（直接调用 `python3 skills/code-wiki/scripts/verify_code_wiki_links.py --root path/to/repo` 仍保持与 `v0.1.0` 100% 向后兼容。）*
 
-运行双模式测试套件（纯标准库直跑或 `pytest`）：
+运行双模式测试套件（纯标准库自动发现运行全部 `tests/test_*.py` 或使用 `pytest`）：
 ```bash
 python3 tests/test_code_wiki.py
 ```
 
-本仓库自身的自举架构图与 AST 强锁源码索引请参见 [docs/architecture.md](./docs/architecture.md)，开源许可证参见 [LICENSE](./LICENSE)（MIT）。
+本仓库自身的自举架构图与多模块符号强锁源码索引请参见 [docs/architecture.md](./docs/architecture.md)，开源许可证参见 [LICENSE](./LICENSE)（MIT）。
