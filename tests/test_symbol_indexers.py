@@ -203,6 +203,51 @@ def test_typescript_tsx_symbols_and_object_return_types(tmp_path: Path) -> None:
     assert gsf_idx.symbols.get("ApiClient.extends") == [(12, 14)]
     assert gsf_idx.symbols.get("createLoader") == [(17, 21)]
 
+    cond_file = tmp_path / "cond_types.ts"
+    cond_file.write_text(
+        "export function firstArg<F>(fn: F): F extends ((a: infer A) => unknown) ? A : never {\n"
+        "  return fn as never\n"
+        "}\n"
+        "\n"
+        "export function unwrap<T>(val: T): T extends (string | number) ? string : number {\n"
+        "  return val as never\n"
+        "}\n"
+        "\n"
+        "export function isOrder(x: unknown): x is ({ id: string } | null) {\n"
+        "  return x !== null\n"
+        "}\n"
+        "\n"
+        "export function unwrapAsync<T>(val: T): T extends\n"
+        "  Promise<infer U> ? U : T {\n"
+        "  return val as never\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cond_idx = si.load_file_symbols(cond_file, {})
+    assert cond_idx.symbols.get("firstArg") == [(1, 3)]
+    assert cond_idx.symbols.get("unwrap") == [(5, 7)]
+    assert cond_idx.symbols.get("isOrder") == [(9, 11)]
+    assert cond_idx.symbols.get("unwrapAsync") == [(13, 16)]
+    assert "extends" not in cond_idx.symbols
+    assert "is" not in cond_idx.symbols
+
+    spaced_method_file = tmp_path / "spaced_method.ts"
+    spaced_method_file.write_text(
+        "export class RoleGuard {\n"
+        "  code: string\n"
+        "  is (role: string): boolean {\n"
+        "    return this.code === role\n"
+        "  }\n"
+        "}\n"
+        "export class SingleLineRoleGuard { code: string is (role: string): boolean { return this.code === role } }\n",
+        encoding="utf-8",
+    )
+    sm_idx = si.load_file_symbols(spaced_method_file, {})
+    assert sm_idx.symbols.get("RoleGuard") == [(1, 6)]
+    assert sm_idx.symbols.get("is") == [(3, 5), (7, 7)]
+    assert sm_idx.symbols.get("RoleGuard.is") == [(3, 5)]
+    assert sm_idx.symbols.get("SingleLineRoleGuard.is") == [(7, 7)]
+
 
 def test_tsx_jsx_apostrophes_and_unclosed_quotes_preserve_subsequent_symbols(
     tmp_path: Path,

@@ -784,31 +784,61 @@ def _skip_angles(clean: str, pos: int, limit: int | None = None) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _has_top_level_colon(clean: str, start: int, end: int) -> bool:
+    """Return True if `:` appears at delimiter depth 0 inside `clean[start:end]`."""
+    idx = start
+    while idx < end:
+        ch = clean[idx]
+        if ch == "{":
+            idx = _skip_balanced(clean, idx, "{", "}", end)
+            continue
+        if ch == "(":
+            idx = _skip_balanced(clean, idx, "(", ")", end)
+            continue
+        if ch == "[":
+            idx = _skip_balanced(clean, idx, "[", "]", end)
+            continue
+        if ch == "<":
+            idx = _skip_angles(clean, idx, end)
+            continue
+        if ch == ":":
+            return True
+        idx += 1
+    return False
+
+
 def _is_ts_infix_type_keyword(
     clean: str, kw_end: int, word: str, limit: int, *, saw_nl: bool
 ) -> bool:
     """Return True only when `is` or `extends` continues a TS type (not a `semi: false` method)."""
-    if saw_nl:
+    if saw_nl or kw_end >= limit or not clean[kw_end].isspace():
         return False
-    after_kw = _skip_ws_no_nl(clean, kw_end, limit)
-    if after_kw >= limit or clean[after_kw] in ("\n", "\r", ";", "=", ":"):
+    after_kw = _skip_ws(clean, kw_end, limit)
+    if after_kw >= limit or clean[after_kw] in (";", "=", ":"):
         return False
     if clean[after_kw] == "<":
-        p_after_ang = _skip_ws_no_nl(clean, _skip_angles(clean, after_kw, limit), limit)
+        p_after_ang = _skip_ws(clean, _skip_angles(clean, after_kw, limit), limit)
         if p_after_ang < limit and clean[p_after_ang] == "(":
-            p_after_par = _skip_ws_no_nl(
+            p_after_par = _skip_ws(
                 clean, _skip_balanced(clean, p_after_ang, "(", ")", limit), limit
             )
             return clean[p_after_par : p_after_par + 2] == "=>"
         return False
     if clean[after_kw] == "(":
         end_par = _skip_balanced(clean, after_kw, "(", ")", limit)
-        p_after_par = _skip_ws_no_nl(clean, end_par, limit)
+        p_after_par = _skip_ws(clean, end_par, limit)
         if clean[p_after_par : p_after_par + 2] == "=>":
             return True
-        if after_kw == kw_end:
-            return False
-        return word == "is" and ":" not in clean[after_kw + 1 : max(after_kw + 1, end_par - 1)]
+        next_ch = clean[p_after_par : p_after_par + 1]
+        if word == "extends":
+            return next_ch in ("?", "|", "&", "[", ".")
+        return (
+            word == "is"
+            and next_ch != ":"
+            and not _has_top_level_colon(
+                clean, after_kw + 1, max(after_kw + 1, end_par - 1)
+            )
+        )
     return True
 
 
