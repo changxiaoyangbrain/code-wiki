@@ -1,6 +1,6 @@
 # Code Wiki Architecture
 
-> **Code Wiki 基线**：基于提交 `08d133d`（更新日期：`2026-12-29`）核验生成。
+> **Code Wiki Baseline**: Verified against commit `6f1fa85` (Updated: `2026-12-29`).
 
 This living architecture document describes `code-wiki` itself and is continuously validated in CI via `uses: ./` with `fail-on-drift: "true"`.
 
@@ -41,4 +41,4 @@ flowchart LR
 - **Top-Level Orchestrator & CLI Entry**: [verify_code_wiki_links.py](../skills/code-wiki/scripts/verify_code_wiki_links.py#L1483-L1671 "symbols:verify_paths_detailed,main")
 - **Composite GitHub Action**: [action.yml](../action.yml#L1-L103)
 - **Cross-Runtime Installer**: [install.sh](../install.sh#L1-L148)
-- **Dual-Mode Test Suite (`pytest` + stdlib `__main__`)**: [test_code_wiki.py](../tests/test_code_wiki.py#L1-L690)
+- **Dual-Mode Test Suite (`pytest` + stdlib `__main__`)**: [test_code_wiki.py](../tests/test_code_wiki.py#L1-L715)

@@ -1,22 +1,24 @@
 # code-wiki
 
-Zero-dependency **Code Wiki** living documentation skill & GitHub Action for AI coding agents (Antigravity, Claude Code, Codex, Cursor, Gemini CLI, Copilot CLI).
+English | [简体中文](./README.zh-CN.md)
+
+Zero-dependency **Code Wiki** living documentation skill and reusable GitHub Action for AI coding agents (Antigravity, Claude Code, Codex, Cursor, Gemini CLI, Copilot CLI).
 
 Keep your repository's architecture and core flow documents permanently synchronized with real source code — **without sending private code outside your machine or installing third-party runtime packages**.
 
 ---
 
-## ✨ Core Capabilities (核心特性)
+## Core Capabilities
 
-- **Zero Runtime Dependencies (纯 Python 3.10+ 标准库)** — Runs in < 2 seconds locally, on `ubuntu-latest`, or inside air-gapped self-hosted Docker runners with zero `pip install` / `npm install`.
-- **Dual-Mode Python `ast` Symbol-Anchor Verification (防函数下移静默漂移)** — Parses target `.py` files with stdlib `ast` to verify functions, `async def`, classes, `ClassName.method`, and `UPPER_CASE` constants still overlap `#L<start>-L<end>` anchors (both implicit backtick/label detection and explicit `"symbol:Class.method"` locks).
-- **Graded Commit-Baseline `source-drift` Alerts (源码变更分级预警)** — Tracks each core doc's recorded commit SHA (Chinese `Code Wiki 基线` or English `Code Wiki Baseline`). Emits non-blocking GitHub Actions `::warning` annotations on routine source edits, or blocks with `--fail-on-drift` during doc refreshes.
-- **Portable Markdown, Mermaid & Codemap Checks** — Enforces closed ` ```mermaid ` diagrams, blocks hardcoded developer home-directory paths (macOS, Linux, and Windows user paths), rejects bare directory links, supports Next.js `[id]` / `(group)` paths, and validates Codemap `.json` traces.
+- **Zero Runtime Dependencies (Python 3.10+ Standard Library)** — Runs in under 2 seconds locally, on `ubuntu-latest`, or inside air-gapped self-hosted Docker runners with zero `pip install` or `npm install`.
+- **Dual-Mode Python `ast` Symbol-Anchor Verification** — Parses target `.py` files with stdlib `ast` to verify functions, `async def`, classes, `ClassName.method`, and `UPPER_CASE` constants still overlap `#L<start>-L<end>` anchors (supporting both implicit backtick/label detection and explicit `"symbol:Class.method"` locks).
+- **Graded Commit-Baseline `source-drift` Alerts** — Tracks each core document's recorded commit SHA (`Code Wiki Baseline` or localized baseline headers). Emits non-blocking GitHub Actions `::warning` annotations on routine source edits, or blocks with `--fail-on-drift` during documentation refreshes.
+- **Portable Markdown, Mermaid & Codemap Checks** — Enforces closed ` ```mermaid ` diagrams, blocks hardcoded developer home-directory paths across macOS, Linux, and Windows, rejects bare directory links, supports Next.js `[id]` and `(group)` routes, and validates Codemap `.json` traces.
 - **Safe Upstream `codewiki.google` Workflow** — Guides agents to consult `https://codewiki.google/github.com/<owner>/<repo>` strictly for public open-source dependencies while protecting private repositories.
 
 ---
 
-## 🚀 Quick Install (一键安装技能)
+## Quick Install
 
 ### Option 1: Universal `npx skills` CLI
 ```bash
@@ -28,18 +30,18 @@ Install globally for **Antigravity** (`~/.gemini/config/skills/code-wiki`) and *
 ```bash
 curl -fsSL https://raw.githubusercontent.com/changxiaoyangbrain/code-wiki/main/install.sh | bash -s -- --global
 ```
-*(Add `--claude` to also install into `~/.claude/skills/code-wiki`.)*
+*(Append `--claude` to also install into `~/.claude/skills/code-wiki`.)*
 
-Or vendor directly into a specific project repository (`<repo>/.agents/skills/code-wiki`) so your whole team shares it via Git:
+Or vendor directly into a specific project repository (`<repo>/.agents/skills/code-wiki`) so your team shares it via Git:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/changxiaoyangbrain/code-wiki/main/install.sh | bash -s -- --project /path/to/your-repo
+curl -fsSL https://raw.githubusercontent.com/changxiaoyangbrain/code-wiki/main/install.sh | bash -s -- --project path/to/your-repo
 ```
 
 ---
 
-## 🤖 Reusable GitHub Action (一行接入 PR 自动门禁)
+## Reusable GitHub Action
 
-Add `.github/workflows/code-wiki.yml` to any repository — works on both `ubuntu-latest` and self-hosted Linux containers:
+Add `.github/workflows/code-wiki.yml` to any repository — works seamlessly on both `ubuntu-latest` and self-hosted Linux containers:
 
 ```yaml
 name: Code Wiki Check
@@ -50,6 +52,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   code-wiki:
     runs-on: ubuntu-latest # or [self-hosted, linux]
@@ -58,14 +63,46 @@ jobs:
         with:
           fetch-depth: 0 # full history enables commit-baseline & source-drift checks
 
-      - uses: changxiaoyangbrain/code-wiki@main
+      - uses: changxiaoyangbrain/code-wiki@v1
         with:
-          fail-on-drift: "false" # emits ::warning on source drift, blocks on broken links / #L / AST drift
+          fail-on-drift: "false" # emits ::warning on source drift; blocks on broken links, #L, or AST drift
 ```
+
+| Input | Default | Description |
+| :--- | :--- | :--- |
+| `root` | `"."` | Repository root directory to validate. |
+| `config` | `""` | Optional path to `.code-wiki.json` (relative to `root` or absolute). |
+| `paths` | `""` | Optional shell-quoted list of specific files to validate. |
+| `fail-on-drift` | `"false"` | Promote `source-drift` notices to exit code `1` (`"true"` or `"false"`). |
+| `skip-git-check` | `"false"` | Skip Git commit existence and `source-drift` checks (`"true"` or `"false"`). |
 
 ---
 
-## ⚙️ Optional Project Configuration (`.code-wiki.json`)
+## Living Document Contract
+
+Every core Code Wiki page includes a commit-baseline blockquote beneath the `#` title, at least one closed ` ```mermaid ` diagram, and relative links to concrete regular files:
+
+````markdown
+# Flow 01: Order Submission
+
+> **Code Wiki Baseline**: Verified against commit `a1b2c3d` (Updated: `2026-12-29`).
+
+## Sequence Diagram
+```mermaid
+sequenceDiagram
+    participant Web as Frontend
+    participant API as Backend Service
+    Web->>API: POST /api/orders
+```
+
+## Key Source Locations
+- Route handler: [routes.py](../../src/orders/routes.py#L18-L64)
+- Explicit Python AST symbol lock: [service.py](../../src/orders/service.py#L42-L98 "symbol:OrderService.create_order")
+````
+
+---
+
+## Optional Project Configuration (`.code-wiki.json`)
 
 Out of the box, `code-wiki` auto-discovers `docs/architecture.md` (or `docs/design/architecture.md`) and `docs/flows/` (or `docs/core-business-flows/`).
 
@@ -93,15 +130,15 @@ To customize managed paths or ban retired internal hostnames/patterns, add `.cod
 
 ---
 
-## 🛠️ CLI Usage & Self-Tests
+## CLI Usage & Self-Tests
 
 Run the bundled validator directly on any repository:
 ```bash
 # Default graded gate (broken links / #L / AST drift -> exit 1; source-drift -> warning + exit 0)
-python3 skills/code-wiki/scripts/verify_code_wiki_links.py --root /path/to/repo
+python3 skills/code-wiki/scripts/verify_code_wiki_links.py --root path/to/repo
 
 # Strict documentation refresh gate (source-drift -> exit 1)
-python3 skills/code-wiki/scripts/verify_code_wiki_links.py --root /path/to/repo --fail-on-drift
+python3 skills/code-wiki/scripts/verify_code_wiki_links.py --root path/to/repo --fail-on-drift
 ```
 
 Run the dual-mode test suite (pure stdlib or `pytest`):
@@ -109,4 +146,4 @@ Run the dual-mode test suite (pure stdlib or `pytest`):
 python3 tests/test_code_wiki.py
 ```
 
-See [docs/architecture.md](./docs/architecture.md) for `code-wiki`'s own dogfooded living architecture diagram and AST-locked source links, and [LICENSE](./LICENSE) (MIT).
+See [docs/architecture.md](./docs/architecture.md) for `code-wiki`'s dogfooded living architecture diagram and AST-locked source links, and [LICENSE](./LICENSE) (MIT).
