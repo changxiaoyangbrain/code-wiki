@@ -1,0 +1,690 @@
+#!/usr/bin/env python3
+"""Dual-mode (pytest + pure-stdlib __main__) test suite for universal code-wiki."""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import inspect
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+from urllib.parse import quote
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+VALIDATOR_PATH = (
+    REPO_ROOT / "skills" / "code-wiki" / "scripts" / "verify_code_wiki_links.py"
+)
+
+
+def _load_module():
+    assert VALIDATOR_PATH.is_file(), f"Missing validator script: {VALIDATOR_PATH}"
+    spec = importlib.util.spec_from_file_location("verify_code_wiki_links", VALIDATOR_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _seed_default_repo(root: Path, *, english_header: bool = False) -> None:
+    (root / "docs" / "flows" / "diagrams").mkdir(parents=True, exist_ok=True)
+    (root / "docs" / "flows" / "codemaps").mkdir(parents=True, exist_ok=True)
+    (root / "src" / "orders").mkdir(parents=True, exist_ok=True)
+    (root / "web" / "app" / "items" / "[id]").mkdir(parents=True, exist_ok=True)
+
+    (root / "src" / "orders" / "service.py").write_text(
+        "MAX_ORDER_ITEMS = 50\n\n\nclass OrderService:\n    def create_order(self) -> bool:\n        return True\n",
+        encoding="utf-8",
+    )
+    (root / "web" / "app" / "items" / "[id]" / "page.tsx").write_text(
+        "export default function ItemPage() {\n  return <div>Item</div>;\n}\n",
+        encoding="utf-8",
+    )
+    (root / "docs" / "flows" / "diagrams" / "01-order-flow.mmd").write_text(
+        "flowchart TD\n  Web --> API\n",
+        encoding="utf-8",
+    )
+    (root / "docs" / "flows" / "README.md").write_text(
+        "# Core Flows\n\nSee [Flow 01](./01-order-flow.md#key-locations \"Order flow\").\n",
+        encoding="utf-8",
+    )
+
+    header = (
+        "> **Code Wiki Baseline**: Verified against commit `a1b2c3d` (Updated: `2026-12-29`)."
+        if english_header
+        else "> **Code Wiki 基线**：基于提交 `a1b2c3d`（更新日期：`2026-12-29`）核验生成。"
+    )
+    (root / "docs" / "architecture.md").write_text(
+        f"# System Architecture\n\n{header}\n\n"
+        "```mermaid\nflowchart LR\n  Web --> OrderService\n```\n\n"
+        "- Service: [service.py](../src/orders/service.py#L4-L6 \"symbol:OrderService.create_order\")\n",
+        encoding="utf-8",
+    )
+    encoded_diag = quote("01-order-flow.mmd")
+    (root / "docs" / "flows" / "01-order-flow.md").write_text(
+        f"# Flow 01: Order Creation\n\n{header}\n\n"
+        "```mermaid\nsequenceDiagram\n  Web->>API: POST /orders\n```\n\n"
+        "## Key Locations\n"
+        f"- Diagram: [mmd](./diagrams/{encoded_diag})\n"
+        "- Dynamic route literal: [page](../../web/app/items/[id]/page.tsx#L1-L3)\n"
+        "- Dynamic route encoded: [page2](../../web/app/items/%5Bid%5D/page.tsx#L2)\n",
+        encoding="utf-8",
+    )
+    codemap = {
+        "title": "Order Creation Flow",
+        "id": "order_flow",
+        "traces": [
+            {
+                "id": 1,
+                "locations": [
+                    {
+                        "id": "1a",
+                        "path": "src/orders/service.py",
+                        "lineNumber": 5,
+                        "symbol": "OrderService.create_order",
+                    }
+                ],
+            }
+        ],
+    }
+    (root / "docs" / "flows" / "codemaps" / "01-order-flow.json").write_text(
+        json.dumps(codemap, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def test_zero_config_discovery_supports_chinese_and_english_baselines(
+    tmp_path: Path,
+) -> None:
+    module = _load_module()
+
+    cn_repo = tmp_path / "cn"
+    _seed_default_repo(cn_repo, english_header=False)
+    assert module.verify_paths(cn_repo, skip_git_check=True) == []
+
+    en_repo = tmp_path / "en"
+    _seed_default_repo(en_repo, english_header=True)
+    assert module.verify_paths(en_repo, skip_git_check=True) == []
+
+
+def test_custom_code_wiki_json_config_and_forbidden_patterns(tmp_path: Path) -> None:
+    module = _load_module()
+    (tmp_path / "handbook" / "guides").mkdir(parents=True)
+    (tmp_path / "pkg").mkdir(parents=True)
+    (tmp_path / "pkg" / "worker.py").write_text(
+        "def run_job():\n    return 'ok'\n", encoding="utf-8"
+    )
+    (tmp_path / "handbook" / "overview.md").write_text(
+        "# Overview\n\n"
+        "> **Code Wiki Baseline**: commit `1234abc` (Date: `2026-12-29`)\n\n"
+        "```mermaid\ngraph TD\n  A-->B\n```\n\n"
+        "- Worker: [`run_job`](../pkg/worker.py#L1-L2)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "handbook" / "guides" / "index.md").write_text(
+        "# Guides\n\nLegacy endpoint: old-internal.corp.local\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".code-wiki.json").write_text(
+        json.dumps(
+            {
+                "core_pages": ["handbook/overview.md"],
+                "support_files": ["handbook/guides/*.md"],
+                "forbidden_patterns": [
+                    {
+                        "pattern": r"old-internal\.corp\.local",
+                        "message": "禁止引用已下线的旧内网域名 old-internal.corp.local",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    violations = module.verify_paths(tmp_path, skip_git_check=True)
+    assert [v.rule for v in violations] == ["forbidden-pattern"]
+    assert "old-internal.corp.local" in violations[0].message
+
+    (tmp_path / "handbook" / "guides" / "index.md").write_text(
+        "# Guides\n\nSee [overview](../overview.md).\n",
+        encoding="utf-8",
+    )
+    assert module.verify_paths(tmp_path, skip_git_check=True) == []
+
+    # 删除必选非通配 core_page 时必须 fail-closed 报 missing-target
+    (tmp_path / "handbook" / "overview.md").unlink()
+    missing_v = module.verify_paths(tmp_path, skip_git_check=True)
+    assert any(v.rule == "missing-target" for v in missing_v)
+
+    # 非法 JSON 配置文件必须 fail-closed 报 config-schema
+    (tmp_path / ".code-wiki.json").write_text("{bad json", encoding="utf-8")
+    cfg_v = module.verify_paths(tmp_path, skip_git_check=True)
+    assert [v.rule for v in cfg_v] == ["config-schema"]
+
+
+def test_empty_unconfigured_repo_fails_closed_with_guidance(tmp_path: Path) -> None:
+    module = _load_module()
+    violations = module.verify_paths(tmp_path, skip_git_check=True)
+    assert [v.rule for v in violations] == ["missing-target"]
+    assert ".code-wiki.json" in violations[0].message
+
+
+def test_machine_paths_fences_links_and_codemap_boundaries(tmp_path: Path) -> None:
+    module = _load_module()
+    _seed_default_repo(tmp_path)
+
+    arch = tmp_path / "docs" / "architecture.md"
+    arch.write_text(
+        "# System Architecture\n\n"
+        "> **Code Wiki Baseline**: commit `a1b2c3d` (Updated: `2026-12-29`)\n\n"
+        "````markdown\n"
+        "```mermaid\nflowchart LR\n  Fake --> Diagram\n```\n"
+        "- [fake](./does-not-exist.md)\n"
+        "- Machine path in example: `/Users/alice/dev/repo/main.py`\n"
+        "````\n\n"
+        "- Directory link: [orders](../src/orders)\n"
+        "- Out-of-range line: [service.py](../src/orders/service.py#L1-L99)\n"
+        "- Escaped link: [../outside](../..//outside.txt)\n",
+        encoding="utf-8",
+    )
+    violations = module.verify_paths(tmp_path, [arch], skip_git_check=True)
+    rules = {v.rule for v in violations}
+    assert "machine-path" in rules
+    assert "mermaid-diagram" in rules
+    assert "directory-link" in rules
+    assert "line-anchor" in rules
+    assert "repo-escape" in rules
+    assert not any("does-not-exist.md" in v.message for v in violations)
+
+
+def test_python_ast_implicit_explicit_and_nul_byte_handling(
+    tmp_path: Path, monkeypatch
+) -> None:
+    module = _load_module()
+    _seed_default_repo(tmp_path)
+
+    svc_py = tmp_path / "src" / "orders" / "service.py"
+    shifted = "\n".join([*(f"_PAD_{i} = {i}" for i in range(1, 25)), svc_py.read_text(encoding="utf-8")])
+    svc_py.write_text(shifted, encoding="utf-8")
+
+    # OrderService.create_order 原本在 L4-L6，插入 24 行后下移，显式 symbol 绑定必须捕获 ast-symbol-drift
+    violations = module.verify_paths(tmp_path, skip_git_check=True)
+    drift_files = {(v.path, v.rule) for v in violations}
+    assert ("docs/architecture.md", "ast-symbol-drift") in drift_files
+    assert ("docs/flows/codemaps/01-order-flow.json", "ast-symbol-drift") in drift_files
+
+    # 显式 symbol 通过时豁免同行其他反引号常量的隐式冲突
+    guide = tmp_path / "docs" / "flows" / "README.md"
+    guide.write_text(
+        "# Core Flows\n\n"
+        '- [service.py](../../src/orders/service.py#L28-L30 "symbol:OrderService.create_order") '
+        "bounded by `MAX_ORDER_ITEMS`\n",
+        encoding="utf-8",
+    )
+    assert module.verify_paths(tmp_path, [guide], skip_git_check=True) == []
+
+    # 含 NUL 字节或 Python 3.10 ValueError 必须转成 ast-parse 而非崩溃
+    nul_py = tmp_path / "src" / "orders" / "broken.py"
+    nul_py.write_bytes(b"x = 1\x00\n")
+    real_parse = module.ast.parse
+
+    def _py310_parse(source: str, *args, **kwargs):
+        if "\x00" in source:
+            raise ValueError("source code string cannot contain null bytes")
+        return real_parse(source, *args, **kwargs)
+
+    monkeypatch.setattr(module.ast, "parse", _py310_parse)
+    guide.write_text(
+        "# Core Flows\n\n- [broken.py](../../src/orders/broken.py#L1)\n",
+        encoding="utf-8",
+    )
+    parse_v = module.verify_paths(tmp_path, [guide], skip_git_check=True)
+    assert [v.rule for v in parse_v] == ["ast-parse"]
+
+
+def test_source_drift_graded_warning_and_shallow_clone_compatibility(
+    tmp_path: Path, monkeypatch
+) -> None:
+    module = _load_module()
+    origin = tmp_path / "origin"
+    _seed_default_repo(origin)
+
+    subprocess.run(["git", "init"], cwd=origin, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "ci@example.com"], cwd=origin, check=True)
+    subprocess.run(["git", "config", "user.name", "CI"], cwd=origin, check=True)
+    subprocess.run(["git", "add", "."], cwd=origin, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=origin, check=True, capture_output=True)
+    base_sha = subprocess.check_output(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=origin, text=True
+    ).strip()
+
+    for md in (origin / "docs" / "architecture.md", origin / "docs" / "flows" / "01-order-flow.md"):
+        md.write_text(md.read_text(encoding="utf-8").replace("a1b2c3d", base_sha), encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=origin, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "pin baseline"], cwd=origin, check=True, capture_output=True
+    )
+
+    # 修改关联源码但不移动行号：默认 exit 0 + 输出 ::warning，--fail-on-drift 时 exit 1
+    svc_py = origin / "src" / "orders" / "service.py"
+    svc_py.write_text(
+        svc_py.read_text(encoding="utf-8").replace("return True", "return bool(1)"),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    proc_warn = subprocess.run(
+        [sys.executable, str(VALIDATOR_PATH), "--root", str(origin)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_warn.returncode == 0, proc_warn.stdout + proc_warn.stderr
+    assert "::warning file=docs/architecture.md" in proc_warn.stdout
+
+    proc_strict = subprocess.run(
+        [sys.executable, str(VALIDATOR_PATH), "--root", str(origin), "--fail-on-drift"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_strict.returncode == 1
+
+    # 提交第二次变更并创建 --depth 1 浅克隆：不可达历史基线 SHA 不应误报 baseline-commit
+    subprocess.run(["git", "add", "."], cwd=origin, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "code tweak"], cwd=origin, check=True, capture_output=True
+    )
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "--depth", "1", origin.as_uri(), str(shallow)],
+        check=True,
+        capture_output=True,
+    )
+    assert module.verify_paths(shallow, skip_git_check=False) == []
+
+
+def test_skill_md_frontmatter_sdo_and_zero_private_leakage() -> None:
+    import re as _re
+
+    skill_md = REPO_ROOT / "skills" / "code-wiki" / "SKILL.md"
+    assert skill_md.is_file(), f"Missing SKILL.md: {skill_md}"
+    text = skill_md.read_text(encoding="utf-8")
+
+    assert text.startswith("---\n"), "SKILL.md must begin with YAML frontmatter"
+    end_idx = text.find("\n---\n", 4)
+    assert end_idx != -1, "SKILL.md frontmatter must be closed by ---"
+    frontmatter = text[4:end_idx]
+    assert len(frontmatter) <= 1024, "Frontmatter must be <= 1024 chars per agentskills.io"
+    assert "\nname: code-wiki\n" in f"\n{frontmatter}\n"
+
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ModuleNotFoundError:
+        yaml = None
+
+    if yaml is not None:
+        meta = yaml.safe_load(frontmatter)
+        assert isinstance(meta, dict)
+        assert meta.get("name") == "code-wiki"
+        desc = str(meta.get("description") or "")
+        assert desc.startswith("Use when "), f"Description must start with 'Use when ': {desc!r}"
+        assert "#L" in desc, "Description should preserve #L without YAML comment truncation"
+    else:
+        assert 'description: "Use when ' in frontmatter or "description: 'Use when " in frontmatter
+        assert "#L" in frontmatter
+
+    assert "python3 " in text and "verify_code_wiki_links.py" in text
+
+    # 通用零知识安全扫描：禁止在公开仓库出现任何 RFC1918 私有网段 IPv4 或常见密钥令牌前缀
+    rfc1918_re = _re.compile(
+        r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b"
+    )
+    secret_prefix_re = _re.compile(
+        r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b"
+    )
+    for path in sorted(REPO_ROOT.rglob("*")):
+        if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts:
+            continue
+        content = path.read_text(encoding="utf-8", errors="ignore")
+        assert not rfc1918_re.search(content), f"RFC1918 private IP found in {path}"
+        assert not secret_prefix_re.search(content), f"Credential prefix found in {path}"
+
+
+def test_install_script_supports_project_global_and_custom_targets(
+    tmp_path: Path,
+) -> None:
+    installer = REPO_ROOT / "install.sh"
+    assert installer.is_file(), f"Missing install.sh: {installer}"
+
+    # 1. --project <repo>（即使调用者导出了污染的 CDPATH 且加了 --claude 也必须安全落盘）
+    proj_parent = tmp_path / "proj_parent"
+    proj_dir = proj_parent / "demo_project"
+    proj_dir.mkdir(parents=True)
+    env_cdpath = dict(os.environ, CDPATH=str(proj_parent))
+    res_proj = subprocess.run(
+        ["bash", str(installer), "--project", "demo_project", "--claude"],
+        cwd=proj_parent,
+        env=env_cdpath,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_proj.returncode == 0, res_proj.stdout + res_proj.stderr
+    assert (proj_dir / ".agents" / "skills" / "code-wiki" / "SKILL.md").is_file()
+    assert (proj_dir / ".claude" / "skills" / "code-wiki" / "SKILL.md").is_file()
+    assert (
+        proj_dir
+        / ".agents"
+        / "skills"
+        / "code-wiki"
+        / "scripts"
+        / "verify_code_wiki_links.py"
+    ).is_file()
+
+    # 2. --global 安装至 $HOME/.agents/skills/code-wiki 与 $HOME/.gemini/config/skills/code-wiki
+    fake_home = tmp_path / "fake_home"
+    fake_home.mkdir()
+    env = dict(os.environ, HOME=str(fake_home))
+    res_global = subprocess.run(
+        ["bash", str(installer), "--global"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_global.returncode == 0, res_global.stdout + res_global.stderr
+    assert (fake_home / ".agents" / "skills" / "code-wiki" / "SKILL.md").is_file()
+    assert (
+        fake_home / ".gemini" / "config" / "skills" / "code-wiki" / "SKILL.md"
+    ).is_file()
+
+    # 3. --target <custom_dir> 显式目标路径安装
+    custom_dir = tmp_path / "custom_skills" / "code-wiki"
+    res_custom = subprocess.run(
+        ["bash", str(installer), "--target", str(custom_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_custom.returncode == 0, res_custom.stdout + res_custom.stderr
+    assert (custom_dir / "SKILL.md").is_file()
+    assert (custom_dir / "scripts" / "verify_code_wiki_links.py").is_file()
+
+    # 4. 远程归档 URL 支持分支、Tag 与 Commit SHA（不得硬编码 refs/heads/）
+    installer_text = installer.read_text(encoding="utf-8")
+    assert "refs/heads/" not in installer_text
+    assert "unset CDPATH" in installer_text
+
+    # 5. 非法参数返回退出码 2
+    res_bad = subprocess.run(
+        ["bash", str(installer), "--unknown-flag"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_bad.returncode == 2
+
+
+def test_reusable_github_action_and_ci_workflow_contract() -> None:
+    action_yml = REPO_ROOT / "action.yml"
+    ci_yml = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+    assert action_yml.is_file(), f"Missing action.yml: {action_yml}"
+    assert ci_yml.is_file(), f"Missing ci.yml: {ci_yml}"
+
+    action_text = action_yml.read_text(encoding="utf-8")
+    ci_text = ci_yml.read_text(encoding="utf-8")
+
+    assert 'using: "composite"' in action_text or "using: composite" in action_text
+    assert "verify_code_wiki_links.py" in action_text
+    assert "uses: ./" in ci_text
+    assert "permissions:" in ci_text and "contents: read" in ci_text
+
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ModuleNotFoundError:
+        yaml = None
+
+    if yaml is not None:
+        action_data = yaml.safe_load(action_text)
+        assert isinstance(action_data, dict)
+        inputs = action_data.get("inputs")
+        assert isinstance(inputs, dict)
+        assert {
+            "root",
+            "config",
+            "paths",
+            "fail-on-drift",
+            "skip-git-check",
+        } <= set(inputs.keys())
+
+        runs = action_data.get("runs")
+        assert isinstance(runs, dict) and runs.get("using") == "composite"
+        for step in runs.get("steps") or []:
+            assert isinstance(step, dict)
+            run_script = str(step.get("run") or "")
+            assert "${{ inputs." not in run_script, (
+                "Pass inputs via env: variables instead of interpolating ${{ inputs.* }} in run:"
+            )
+
+        ci_data = yaml.safe_load(ci_text)
+        assert isinstance(ci_data, dict) and "jobs" in ci_data
+        assert ci_data.get("permissions") == {"contents": "read"}
+
+
+def test_audit_hardening_edge_cases(tmp_path: Path) -> None:
+    module = _load_module()
+
+    # 1. repo_root 含 [v1] 方括号 + Next.js 字面 [id] 配置路径 + 条件块 AST 符号 + Codemap 禁词与本机路径
+    bracket_repo = tmp_path / "repo-[v1]"
+    (bracket_repo / "docs" / "[id]").mkdir(parents=True)
+    (bracket_repo / "src" / "space dir").mkdir(parents=True)
+
+    spaced_py = bracket_repo / "src" / "space dir" / "my worker.py"
+    spaced_py.write_text(
+        "import sys\nif sys.version_info >= (3, 10):\n    def guarded_fn() -> int:\n        return 1\n",
+        encoding="utf-8",
+    )
+    doc_file = bracket_repo / "docs" / "[id]" / "arch.md"
+    doc_file.write_text(
+        "# Arch\n\n"
+        "> **Code Wiki Baseline**: commit `1234abc` (Updated: `2026-12-29`)\n\n"
+        "```mermaid\ngraph LR\n  A-->B\n```\n\n"
+        '- Spaced & conditional symbol: [my worker.py](<../../src/space dir/my worker.py#L3-L4> "symbol:guarded_fn")\n',
+        encoding="utf-8",
+    )
+    cm_file = bracket_repo / "docs" / "trace.json"
+    cm_file.write_text(
+        json.dumps(
+            {
+                "title": "Leaked /Users/bob/project and banned.old.host",
+                "traces": [
+                    {
+                        "id": 1,
+                        "locations": [
+                            {
+                                "id": "1a",
+                                "path": "src/space dir/my worker.py",
+                                "lineNumber": 3,
+                                "symbol": "guarded_fn",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    custom_cfg = bracket_repo / "custom-wiki.json"
+    custom_cfg.write_text(
+        json.dumps(
+            {
+                "core_pages": ["docs/[id]/arch.md"],
+                "support_files": ["docs/*.json"],
+                "forbidden_patterns": [
+                    {"pattern": r"banned\.old\.host", "message": "Banned old host"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cm_violations = module.verify_paths(
+        bracket_repo, config_path=Path("custom-wiki.json"), skip_git_check=True
+    )
+    cm_rules = {v.rule for v in cm_violations}
+    assert "machine-path" in cm_rules
+    assert "forbidden-pattern" in cm_rules
+
+    # 修复 Codemap title 后，CLI --config 应输出准确文件计数 (2 file(s) checked)
+    cm_file.write_text(
+        cm_file.read_text(encoding="utf-8").replace(
+            "Leaked /Users/bob/project and banned.old.host", "Clean Codemap"
+        ),
+        encoding="utf-8",
+    )
+    cli_ok = subprocess.run(
+        [
+            sys.executable,
+            str(VALIDATOR_PATH),
+            "--root",
+            str(bracket_repo),
+            "--config",
+            "custom-wiki.json",
+            "--skip-git-check",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_ok.returncode == 0, cli_ok.stdout + cli_ok.stderr
+    assert "(2 file(s) checked, 0 violations)" in cli_ok.stdout
+
+    # 2. 含空格文件名的未提交工作区修改必须触发 source-drift
+    subprocess.run(["git", "init"], cwd=bracket_repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "ci@example.com"], cwd=bracket_repo, check=True
+    )
+    subprocess.run(["git", "config", "user.name", "CI"], cwd=bracket_repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=bracket_repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "init"],
+        cwd=bracket_repo,
+        check=True,
+        capture_output=True,
+    )
+    real_sha = subprocess.check_output(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=bracket_repo, text=True
+    ).strip()
+    doc_file.write_text(
+        doc_file.read_text(encoding="utf-8").replace("1234abc", real_sha),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=bracket_repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "pin sha"],
+        cwd=bracket_repo,
+        check=True,
+        capture_output=True,
+    )
+
+    spaced_py.write_text(
+        spaced_py.read_text(encoding="utf-8").replace("return 1", "return 2"),
+        encoding="utf-8",
+    )
+    _, drifts = module.verify_paths_detailed(
+        bracket_repo, config_path=Path("custom-wiki.json"), skip_git_check=False
+    )
+    assert len(drifts) == 1 and drifts[0].rule == "source-drift"
+
+
+def test_repository_dogfoods_its_own_living_code_wiki() -> None:
+    module = _load_module()
+    assert (REPO_ROOT / ".code-wiki.json").is_file()
+    assert (REPO_ROOT / "docs" / "architecture.md").is_file()
+    assert (REPO_ROOT / "README.md").is_file()
+    assert module.verify_paths(REPO_ROOT, skip_git_check=True) == []
+
+
+class _StdlibMonkeyPatch:
+    _MISSING = object()
+
+    def __init__(self) -> None:
+        self._undo: list[tuple[str, tuple[object, ...]]] = []
+
+    def setenv(self, name: str, value: str) -> None:
+        prev = os.environ.get(name, self._MISSING)
+        self._undo.append(("env", (name, prev)))
+        os.environ[name] = str(value)
+
+    def setattr(self, target: object, name: str, value: object) -> None:
+        prev = getattr(target, name, self._MISSING)
+        self._undo.append(("attr", (target, name, prev)))
+        setattr(target, name, value)
+
+    def undo(self) -> None:
+        while self._undo:
+            kind, payload = self._undo.pop()
+            if kind == "env":
+                key, prev = payload
+                if prev is self._MISSING:
+                    os.environ.pop(str(key), None)
+                else:
+                    os.environ[str(key)] = str(prev)
+            elif kind == "attr":
+                obj, attr, prev = payload
+                if prev is self._MISSING:
+                    delattr(obj, str(attr))
+                else:
+                    setattr(obj, str(attr), prev)
+
+
+def run_stdlib_selftest() -> int:
+    discovered = [
+        (name, obj)
+        for name, obj in list(globals().items())
+        if name.startswith("test_") and callable(obj)
+    ]
+    if not discovered:
+        print("❌ No test_* functions discovered")
+        return 1
+
+    failures = 0
+    for name, fn in discovered:
+        sig = inspect.signature(fn)
+        mp = _StdlibMonkeyPatch()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                kwargs: dict[str, object] = {}
+                for param in sig.parameters:
+                    if param == "tmp_path":
+                        kwargs[param] = Path(td)
+                    elif param == "monkeypatch":
+                        kwargs[param] = mp
+                    else:
+                        raise RuntimeError(f"Unsupported fixture {param!r} in {name}")
+                fn(**kwargs)
+            print(f"PASS {name}")
+        except Exception:  # noqa: BLE001
+            failures += 1
+            print(f"FAIL {name}")
+            traceback.print_exc()
+        finally:
+            mp.undo()
+
+    total = len(discovered)
+    if failures:
+        print(f"❌ Self-test failed: {failures}/{total} failed")
+        return 1
+    print(f"✅ Self-test passed ({total}/{total} passed)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run_stdlib_selftest())

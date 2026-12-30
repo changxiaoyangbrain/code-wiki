@@ -1,0 +1,103 @@
+name: "Code Wiki Living Docs Gate"
+description: "Zero-dependency living documentation validator: checks relative file links, #L line anchors, Python AST symbol spans, Mermaid blocks, Codemap JSONs, and commit-baseline source drift."
+author: "changxiaoyangbrain"
+
+branding:
+  icon: "book-open"
+  color: "blue"
+
+inputs:
+  root:
+    description: "Repository root directory to validate"
+    required: false
+    default: "."
+  config:
+    description: "Optional path to .code-wiki.json"
+    required: false
+    default: ""
+  paths:
+    description: "Optional shell-quoted whitespace/newline-separated list of files to validate"
+    required: false
+    default: ""
+  fail-on-drift:
+    description: "Promote referenced source-drift warnings to blocking failures (true/false)"
+    required: false
+    default: "false"
+  skip-git-check:
+    description: "Skip git baseline commit existence and source-drift checks (true/false)"
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Detect preinstalled Python >= 3.10
+      id: check-python
+      shell: bash
+      run: |
+        if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'; then
+          echo "Reuse preinstalled $(python3 --version)"
+          echo "has_py310=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "has_py310=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Setup Python 3.11 fallback
+      if: steps.check-python.outputs.has_py310 != 'true'
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Run Code Wiki validator
+      shell: bash
+      env:
+        INPUT_ROOT: ${{ inputs.root }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_FAIL_ON_DRIFT: ${{ inputs.fail-on-drift }}
+        INPUT_SKIP_GIT_CHECK: ${{ inputs.skip-git-check }}
+        VALIDATOR_SCRIPT: ${{ github.action_path }}/skills/code-wiki/scripts/verify_code_wiki_links.py
+      run: |
+        set -euo pipefail
+        python3 - <<'PY'
+        import os
+        import shlex
+        import subprocess
+        import sys
+
+        def parse_bool(env_key: str, label: str) -> bool:
+            raw = (os.environ.get(env_key) or "").strip().lower()
+            if raw in ("", "false"):
+                return False
+            if raw == "true":
+                return True
+            print(f"❌ Invalid boolean value for {label}: {raw!r} (expected 'true' or 'false')", file=sys.stderr)
+            raise SystemExit(2)
+
+        cmd = [
+            sys.executable,
+            os.environ["VALIDATOR_SCRIPT"],
+            "--root",
+            os.environ.get("INPUT_ROOT") or ".",
+        ]
+        cfg = (os.environ.get("INPUT_CONFIG") or "").strip()
+        if cfg:
+            cmd.extend(["--config", cfg])
+
+        if parse_bool("INPUT_FAIL_ON_DRIFT", "fail-on-drift"):
+            cmd.append("--fail-on-drift")
+
+        if parse_bool("INPUT_SKIP_GIT_CHECK", "skip-git-check"):
+            cmd.append("--skip-git-check")
+
+        raw_paths = (os.environ.get("INPUT_PATHS") or "").strip()
+        if raw_paths:
+            safe_paths = [
+                f"./{token}" if token.startswith("-") else token
+                for token in shlex.split(raw_paths)
+            ]
+            if safe_paths:
+                cmd.extend(["--paths", *safe_paths])
+
+        raise SystemExit(subprocess.call(cmd))
+        PY
