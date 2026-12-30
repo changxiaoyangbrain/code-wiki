@@ -111,8 +111,16 @@ copy_skill_to() {
   local dest="$1"
   mkdir -p "$dest/scripts"
   cp "$LOCAL_SKILL_SRC/SKILL.md" "$dest/SKILL.md"
-  cp "$LOCAL_SKILL_SRC/scripts/verify_code_wiki_links.py" "$dest/scripts/verify_code_wiki_links.py"
-  chmod +x "$dest/scripts/verify_code_wiki_links.py"
+  for py_script in "$LOCAL_SKILL_SRC"/scripts/*.py; do
+    if [ -f "$py_script" ]; then
+      cp "$py_script" "$dest/scripts/$(basename "$py_script")"
+    fi
+  done
+  for cli_entry in code_wiki.py verify_code_wiki_links.py repo_scanner.py wiki_portal.py; do
+    if [ -f "$dest/scripts/$cli_entry" ]; then
+      chmod +x "$dest/scripts/$cli_entry"
+    fi
+  done
   echo "✅ Installed code-wiki skill -> $dest"
 }
 

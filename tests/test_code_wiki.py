@@ -642,6 +642,417 @@ def test_repository_dogfoods_its_own_living_code_wiki() -> None:
     assert module.verify_paths(REPO_ROOT, skip_git_check=True) == []
 
 
+def _extract_action_runner_script(action_text: str) -> str:
+    import textwrap as _textwrap
+
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ModuleNotFoundError:
+        yaml = None
+
+    if yaml is not None:
+        data = yaml.safe_load(action_text)
+        steps = ((data or {}).get("runs") or {}).get("steps") or []
+        for step in reversed(steps):
+            if isinstance(step, dict) and "VALIDATOR_SCRIPT" in (step.get("env") or {}):
+                return str(step["run"])
+
+    marker = "      run: |\n"
+    idx = action_text.rfind(marker)
+    assert idx != -1, "Could not locate composite runner 'run: |' block in action.yml"
+    raw_block = action_text[idx + len(marker) :]
+    block_lines: list[str] = []
+    for line in raw_block.splitlines():
+        if line.strip() and not line.startswith("        "):
+            break
+        block_lines.append(line)
+    return _textwrap.dedent("\n".join(block_lines)) + "\n"
+
+
+def test_unified_cli_installer_and_action_v02_features(tmp_path: Path) -> None:
+    code_wiki_cli = REPO_ROOT / "skills" / "code-wiki" / "scripts" / "code_wiki.py"
+    assert code_wiki_cli.is_file(), f"Missing unified CLI entrypoint: {code_wiki_cli}"
+    assert os.access(code_wiki_cli, os.X_OK), f"code_wiki.py must be executable: {code_wiki_cli}"
+
+    # 1. Seed a multi-language (TSX + Go + Python) temporary Git repository
+    polyglot = tmp_path / "polyglot_repo"
+    (polyglot / "web" / "app" / "dashboard").mkdir(parents=True)
+    (polyglot / "cmd" / "server").mkdir(parents=True)
+    (polyglot / "src" / "billing").mkdir(parents=True)
+
+    (polyglot / "web" / "app" / "dashboard" / "page.tsx").write_text(
+        "export interface DashboardProps {\n"
+        "  title: string;\n"
+        "}\n\n"
+        "export default function DashboardPage(props: DashboardProps) {\n"
+        "  return <section>{props.title}</section>;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    go_main = polyglot / "cmd" / "server" / "main.go"
+    go_main.write_text(
+        "package main\n\n"
+        "type Server struct {\n"
+        "\tPort int\n"
+        "}\n\n"
+        "func (s *Server) Start() error {\n"
+        "\treturn nil\n"
+        "}\n\n"
+        "func main() {\n"
+        "\tsrv := &Server{Port: 8080}\n"
+        "\t_ = srv.Start()\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    py_service = polyglot / "src" / "billing" / "service.py"
+    py_service.write_text(
+        "class BillingService:\n"
+        "    def charge(self, cents: int) -> bool:\n"
+        "        return cents > 0\n",
+        encoding="utf-8",
+    )
+
+    subprocess.run(["git", "init"], cwd=polyglot, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "ci@example.com"], cwd=polyglot, check=True
+    )
+    subprocess.run(["git", "config", "user.name", "CI"], cwd=polyglot, check=True)
+    subprocess.run(["git", "add", "."], cwd=polyglot, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "feat: seed polyglot repo"],
+        cwd=polyglot,
+        check=True,
+        capture_output=True,
+    )
+
+    # Top-level --help exits 0; missing subcommand exits 2
+    help_proc = subprocess.run(
+        [sys.executable, str(code_wiki_cli), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_proc.returncode == 0, help_proc.stdout + help_proc.stderr
+    for subcmd in ("verify", "scan", "init", "impact", "export"):
+        assert subcmd in help_proc.stdout
+
+    no_arg_proc = subprocess.run(
+        [sys.executable, str(code_wiki_cli)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert no_arg_proc.returncode == 2
+
+    # Subcommand 1: scan
+    scan_proc = subprocess.run(
+        [
+            sys.executable,
+            str(code_wiki_cli),
+            "scan",
+            "--root",
+            str(polyglot),
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert scan_proc.returncode == 0, scan_proc.stdout + scan_proc.stderr
+    scan_data = json.loads(scan_proc.stdout)
+    lang_names = {item["language"] for item in scan_data["languages"]}
+    assert {"TSX", "Go", "Python"} <= lang_names
+    assert "cmd/server/main.go" in scan_data["symbol_map"]
+    assert "web/app/dashboard/page.tsx" in scan_data["symbol_map"]
+    assert "src/billing/service.py" in scan_data["symbol_map"]
+
+    # Subcommand 2: init
+    init_proc = subprocess.run(
+        [sys.executable, str(code_wiki_cli), "init", "--root", str(polyglot)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert init_proc.returncode == 0, init_proc.stdout + init_proc.stderr
+    assert (polyglot / ".code-wiki.json").is_file()
+    assert (polyglot / "docs" / "architecture.md").is_file()
+
+    subprocess.run(["git", "add", "."], cwd=polyglot, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "docs: bootstrap code wiki"],
+        cwd=polyglot,
+        check=True,
+        capture_output=True,
+    )
+
+    # Subcommand 3: verify
+    verify_proc = subprocess.run(
+        [
+            sys.executable,
+            str(code_wiki_cli),
+            "verify",
+            "--root",
+            str(polyglot),
+            "--fail-on-drift",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert verify_proc.returncode == 0, verify_proc.stdout + verify_proc.stderr
+    assert "0 violations" in verify_proc.stdout
+
+    # Subcommand 4: impact
+    orig_go = go_main.read_text(encoding="utf-8")
+    go_main.write_text(orig_go.replace("Port: 8080", "Port: 9090"), encoding="utf-8")
+    impact_proc = subprocess.run(
+        [
+            sys.executable,
+            str(code_wiki_cli),
+            "impact",
+            "--root",
+            str(polyglot),
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert impact_proc.returncode == 0, impact_proc.stdout + impact_proc.stderr
+    impact_data = json.loads(impact_proc.stdout)
+    assert "docs/architecture.md" in impact_data["impacted_docs"]
+    go_main.write_text(orig_go, encoding="utf-8")
+
+    # Subcommand 5: export (default confidential vs --embed-source)
+    portal_default = tmp_path / "portal-default.html"
+    export_proc = subprocess.run(
+        [
+            sys.executable,
+            str(code_wiki_cli),
+            "export",
+            "--root",
+            str(polyglot),
+            "--output",
+            str(portal_default),
+            "--no-cdn",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert export_proc.returncode == 0, export_proc.stdout + export_proc.stderr
+    assert portal_default.is_file()
+    default_html = portal_default.read_text(encoding="utf-8")
+    assert '<script id="code-wiki-data"' in default_html
+    assert "return cents > 0" not in default_html and "return cents &gt; 0" not in default_html
+
+    portal_embedded = tmp_path / "portal-embedded.html"
+    export_emb_proc = subprocess.run(
+        [
+            sys.executable,
+            str(code_wiki_cli),
+            "export",
+            "--root",
+            str(polyglot),
+            "--output",
+            str(portal_embedded),
+            "--embed-source",
+            "--no-cdn",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert export_emb_proc.returncode == 0, export_emb_proc.stdout + export_emb_proc.stderr
+    emb_html = portal_embedded.read_text(encoding="utf-8")
+    assert "return cents > 0" in emb_html or "return cents &gt; 0" in emb_html
+
+    # 2. Installer copies all 5 scripts and installed code_wiki.py runs cleanly from /tmp
+    installed_skill = tmp_path / "installed_code_wiki"
+    inst_proc = subprocess.run(
+        ["bash", str(REPO_ROOT / "install.sh"), "--target", str(installed_skill)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert inst_proc.returncode == 0, inst_proc.stdout + inst_proc.stderr
+    assert (installed_skill / "SKILL.md").is_file()
+    expected_scripts = {
+        "code_wiki.py",
+        "symbol_indexers.py",
+        "verify_code_wiki_links.py",
+        "repo_scanner.py",
+        "wiki_portal.py",
+    }
+    installed_scripts = {
+        p.name for p in (installed_skill / "scripts").glob("*.py") if p.is_file()
+    }
+    assert expected_scripts <= installed_scripts, (
+        f"Missing installed scripts: {expected_scripts - installed_scripts}"
+    )
+    assert os.access(installed_skill / "scripts" / "code_wiki.py", os.X_OK)
+    assert os.access(installed_skill / "scripts" / "verify_code_wiki_links.py", os.X_OK)
+
+    run_cwd = Path("/tmp") if Path("/tmp").is_dir() else Path(tempfile.gettempdir())
+    installed_verify = subprocess.run(
+        [
+            sys.executable,
+            str(installed_skill / "scripts" / "code_wiki.py"),
+            "verify",
+            "--root",
+            str(polyglot),
+            "--fail-on-drift",
+        ],
+        cwd=run_cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert installed_verify.returncode == 0, (
+        installed_verify.stdout + installed_verify.stderr
+    )
+    assert "0 violations" in installed_verify.stdout
+
+    # 3. action.yml & ci.yml v0.2 contract + runtime behavior
+    action_text = (REPO_ROOT / "action.yml").read_text(encoding="utf-8")
+    ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
+        encoding="utf-8"
+    )
+    for new_input in ("impact-range:", "export-html:", "embed-source:"):
+        assert new_input in action_text, f"Missing {new_input} in action.yml"
+
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ModuleNotFoundError:
+        yaml = None
+
+    if yaml is not None:
+        action_data = yaml.safe_load(action_text)
+        inputs = action_data["inputs"]
+        assert inputs["impact-range"].get("default") == ""
+        assert inputs["export-html"].get("default") == ""
+        assert str(inputs["embed-source"].get("default")).lower() == "false"
+        for step in action_data["runs"]["steps"]:
+            assert "${{ inputs." not in str(step.get("run") or "")
+
+        ci_data = yaml.safe_load(ci_text)
+        dogfood_steps = ci_data["jobs"]["dogfood-composite-action"]["steps"]
+        action_steps = [s for s in dogfood_steps if s.get("uses") == "./"]
+        assert len(action_steps) == 1
+        dogfood_with = action_steps[0].get("with") or {}
+        assert "export-html" in dogfood_with
+        assert any(
+            "code-wiki-portal.html" in str(s.get("run") or "") for s in dogfood_steps
+        ), "dogfood-composite-action must assert that the exported HTML portal exists"
+    else:
+        assert "export-html:" in ci_text
+
+    assert "code-wiki-portal.html" in ci_text
+
+    # Execute action.yml's composite runner bash script end-to-end
+    runner_script = _extract_action_runner_script(action_text)
+    base_action_env = {
+        **os.environ,
+        "CODE_WIKI_CLI": str(code_wiki_cli),
+        "VALIDATOR_SCRIPT": str(VALIDATOR_PATH),
+        "INPUT_ROOT": str(polyglot),
+        "INPUT_CONFIG": "",
+        "INPUT_PATHS": "",
+        "INPUT_FAIL_ON_DRIFT": "true",
+        "INPUT_SKIP_GIT_CHECK": "false",
+        "INPUT_IMPACT_RANGE": "",
+        "INPUT_EXPORT_HTML": "",
+        "INPUT_EMBED_SOURCE": "false",
+    }
+
+    # 3a. Invalid embed-source boolean fails closed with exit 2
+    bad_bool_proc = subprocess.run(
+        ["bash", "-c", runner_script],
+        env={**base_action_env, "INPUT_EMBED_SOURCE": "yes"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_bool_proc.returncode == 2
+    assert "embed-source" in bad_bool_proc.stderr
+
+    # 3b. When verify fails, impact-range STILL writes GITHUB_STEP_SUMMARY table, export-html is skipped, exits 1
+    orig_py = py_service.read_text(encoding="utf-8")
+    py_service.write_text(
+        orig_py.replace("return cents > 0", "return cents >= 1"), encoding="utf-8"
+    )
+    subprocess.run(["git", "add", "."], cwd=polyglot, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "feat: adjust charge threshold"],
+        cwd=polyglot,
+        check=True,
+        capture_output=True,
+    )
+    summary_on_fail = tmp_path / "step_summary_fail.md"
+    skipped_portal = tmp_path / "skipped-portal.html"
+    fail_action_proc = subprocess.run(
+        ["bash", "-c", runner_script],
+        env={
+            **base_action_env,
+            "INPUT_IMPACT_RANGE": "HEAD~1..HEAD",
+            "INPUT_EXPORT_HTML": str(skipped_portal),
+            "GITHUB_STEP_SUMMARY": str(summary_on_fail),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert fail_action_proc.returncode == 1
+    assert summary_on_fail.is_file()
+    fail_summary_text = summary_on_fail.read_text(encoding="utf-8")
+    assert "### Code Wiki Reverse Impact Report" in fail_summary_text
+    assert "`docs/architecture.md`" in fail_summary_text
+    assert "`src/billing/service.py`" in fail_summary_text
+    assert not skipped_portal.exists()
+    subprocess.run(
+        ["git", "reset", "--hard", "HEAD~1"],
+        cwd=polyglot,
+        check=True,
+        capture_output=True,
+    )
+
+    # 3c. When verify passes, degenerate impact-range "..." is non-fatal, writes summary, and exports HTML
+    summary_on_pass = tmp_path / "step_summary_pass.md"
+    action_portal = tmp_path / "action-portal.html"
+    pass_action_proc = subprocess.run(
+        ["bash", "-c", runner_script],
+        env={
+            **base_action_env,
+            "GITHUB_ACTIONS": "true",
+            "INPUT_IMPACT_RANGE": "...",
+            "INPUT_EXPORT_HTML": str(action_portal),
+            "INPUT_EMBED_SOURCE": "false",
+            "GITHUB_STEP_SUMMARY": str(summary_on_pass),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pass_action_proc.returncode == 0, (
+        pass_action_proc.stdout + pass_action_proc.stderr
+    )
+    assert summary_on_pass.is_file()
+    assert "### Code Wiki Reverse Impact Report" in summary_on_pass.read_text(
+        encoding="utf-8"
+    )
+    assert action_portal.is_file()
+
+    # 4. SKILL.md documents code_wiki.py 5-command lifecycle and 10 multi-language extensions
+    skill_text = (REPO_ROOT / "skills" / "code-wiki" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "code_wiki.py" in skill_text
+    for ext in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java"):
+        assert ext in skill_text, f"SKILL.md missing extension {ext}"
+
+
 class _StdlibMonkeyPatch:
     _MISSING = object()
 

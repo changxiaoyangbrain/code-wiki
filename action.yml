@@ -1,5 +1,5 @@
 name: "Code Wiki Living Docs Gate"
-description: "Zero-dependency living documentation validator: checks relative file links, #L line anchors, Python AST symbol spans, Mermaid blocks, Codemap JSONs, and commit-baseline source drift."
+description: "Zero-dependency living documentation validator: checks relative file links, #L line anchors, multi-language symbol spans, Mermaid blocks, Codemap JSONs, drift, and HTML export."
 author: "changxiaoyangbrain"
 
 branding:
@@ -25,6 +25,18 @@ inputs:
     default: "false"
   skip-git-check:
     description: "Skip git baseline commit existence and source-drift checks (true/false)"
+    required: false
+    default: "false"
+  impact-range:
+    description: "Optional Git revision range (e.g. base..head or base...head) to append reverse source-to-doc impact Markdown report to GITHUB_STEP_SUMMARY"
+    required: false
+    default: ""
+  export-html:
+    description: "Optional output path to export the single-file interactive HTML Code Wiki portal after verification passes"
+    required: false
+    default: ""
+  embed-source:
+    description: "Embed referenced #L source code snippets into the exported HTML portal when export-html is set (true/false)"
     required: false
     default: "false"
 
@@ -56,6 +68,10 @@ runs:
         INPUT_PATHS: ${{ inputs.paths }}
         INPUT_FAIL_ON_DRIFT: ${{ inputs.fail-on-drift }}
         INPUT_SKIP_GIT_CHECK: ${{ inputs.skip-git-check }}
+        INPUT_IMPACT_RANGE: ${{ inputs.impact-range }}
+        INPUT_EXPORT_HTML: ${{ inputs.export-html }}
+        INPUT_EMBED_SOURCE: ${{ inputs.embed-source }}
+        CODE_WIKI_CLI: ${{ github.action_path }}/skills/code-wiki/scripts/code_wiki.py
         VALIDATOR_SCRIPT: ${{ github.action_path }}/skills/code-wiki/scripts/verify_code_wiki_links.py
       run: |
         set -euo pipefail
@@ -64,6 +80,7 @@ runs:
         import shlex
         import subprocess
         import sys
+        from pathlib import Path
 
         def parse_bool(env_key: str, label: str) -> bool:
             raw = (os.environ.get(env_key) or "").strip().lower()
@@ -74,21 +91,28 @@ runs:
             print(f"❌ Invalid boolean value for {label}: {raw!r} (expected 'true' or 'false')", file=sys.stderr)
             raise SystemExit(2)
 
-        cmd = [
-            sys.executable,
-            os.environ["VALIDATOR_SCRIPT"],
-            "--root",
-            os.environ.get("INPUT_ROOT") or ".",
-        ]
+        fail_on_drift = parse_bool("INPUT_FAIL_ON_DRIFT", "fail-on-drift")
+        skip_git_check = parse_bool("INPUT_SKIP_GIT_CHECK", "skip-git-check")
+        embed_source = parse_bool("INPUT_EMBED_SOURCE", "embed-source")
+
+        cli_path = (os.environ.get("CODE_WIKI_CLI") or "").strip()
+        validator_fallback = os.environ["VALIDATOR_SCRIPT"]
+        root_arg = (os.environ.get("INPUT_ROOT") or "").strip() or "."
         cfg = (os.environ.get("INPUT_CONFIG") or "").strip()
+        impact_range = (os.environ.get("INPUT_IMPACT_RANGE") or "").strip()
+        export_html = (os.environ.get("INPUT_EXPORT_HTML") or "").strip()
+
+        if cli_path and Path(cli_path).is_file():
+            verify_cmd = [sys.executable, cli_path, "verify", f"--root={root_arg}"]
+        else:
+            verify_cmd = [sys.executable, validator_fallback, f"--root={root_arg}"]
+
         if cfg:
-            cmd.extend(["--config", cfg])
-
-        if parse_bool("INPUT_FAIL_ON_DRIFT", "fail-on-drift"):
-            cmd.append("--fail-on-drift")
-
-        if parse_bool("INPUT_SKIP_GIT_CHECK", "skip-git-check"):
-            cmd.append("--skip-git-check")
+            verify_cmd.append(f"--config={cfg}")
+        if fail_on_drift:
+            verify_cmd.append("--fail-on-drift")
+        if skip_git_check:
+            verify_cmd.append("--skip-git-check")
 
         raw_paths = (os.environ.get("INPUT_PATHS") or "").strip()
         if raw_paths:
@@ -97,7 +121,81 @@ runs:
                 for token in shlex.split(raw_paths)
             ]
             if safe_paths:
-                cmd.extend(["--paths", *safe_paths])
+                verify_cmd.extend(["--paths", *safe_paths])
 
-        raise SystemExit(subprocess.call(cmd))
+        verify_rc = subprocess.call(verify_cmd)
+
+        if impact_range and cli_path and Path(cli_path).is_file():
+            impact_cmd = [
+                sys.executable,
+                cli_path,
+                "impact",
+                f"--root={root_arg}",
+                "--format=markdown",
+                f"--git-range={impact_range}",
+            ]
+            if cfg:
+                impact_cmd.append(f"--config={cfg}")
+            impact_proc = subprocess.run(
+                impact_cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            err_text = (impact_proc.stderr or "").strip()
+            if err_text:
+                print(err_text, file=sys.stderr)
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    for line in err_text.splitlines():
+                        cleaned = line.strip()
+                        if cleaned:
+                            escaped = (
+                                cleaned.replace("%", "%25")
+                                .replace("\r", "%0D")
+                                .replace("\n", "%0A")
+                            )
+                            print(f"::notice::{escaped}")
+            if impact_proc.returncode == 0 and impact_proc.stdout:
+                sys.stdout.write(impact_proc.stdout)
+                sys.stdout.flush()
+                summary_raw = (os.environ.get("GITHUB_STEP_SUMMARY") or "").strip()
+                if summary_raw:
+                    summary_file = Path(summary_raw)
+                    try:
+                        if summary_file.parent.is_dir():
+                            needs_nl = (
+                                summary_file.is_file()
+                                and summary_file.stat().st_size > 0
+                                and not summary_file.read_bytes().endswith(b"\n")
+                            )
+                            with summary_file.open("a", encoding="utf-8") as fh:
+                                if needs_nl:
+                                    fh.write("\n")
+                                fh.write(impact_proc.stdout)
+                    except OSError as exc:
+                        print(
+                            f"⚠️ Code Wiki impact: unable to write GITHUB_STEP_SUMMARY ({summary_file}): {exc}",
+                            file=sys.stderr,
+                        )
+
+        if verify_rc != 0:
+            raise SystemExit(verify_rc)
+
+        if export_html:
+            export_cmd = [
+                sys.executable,
+                cli_path,
+                "export",
+                f"--root={root_arg}",
+                f"--output={export_html}",
+            ]
+            if cfg:
+                export_cmd.append(f"--config={cfg}")
+            if embed_source:
+                export_cmd.append("--embed-source")
+            export_rc = subprocess.call(export_cmd)
+            if export_rc != 0:
+                raise SystemExit(export_rc)
+
+        raise SystemExit(0)
         PY
