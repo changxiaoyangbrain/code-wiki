@@ -243,7 +243,7 @@ def _index_python_source(source: str, filename: str) -> SymbolIndex:
 
 
 def _scan_escaped_quote(source: str, start: int, quote: str) -> int:
-    """Scan from opening `quote` at `start` to matching unescaped `quote` (returns index after close)."""
+    """Scan multi-line quoted literal (e.g. Rust `"..."`) from `start` to matching unescaped `quote`."""
     n = len(source)
     idx = start + 1
     while idx < n:
@@ -255,6 +255,51 @@ def _scan_escaped_quote(source: str, start: int, quote: str) -> int:
             return idx + 1
         idx += 1
     return n
+
+
+def _try_scan_single_line_quote(
+    source: str, start: int, quote: str, *, allow_escaped_newline: bool
+) -> int | None:
+    """Scan single-line `'...'` or `"..."`; return end index or None if unclosed before EOL."""
+    n = len(source)
+    idx = start + 1
+    while idx < n:
+        ch = source[idx]
+        if ch == "\\":
+            if idx + 1 >= n:
+                return None
+            nxt = source[idx + 1]
+            if nxt in ("\n", "\r"):
+                if not allow_escaped_newline:
+                    return None
+                if nxt == "\r" and idx + 2 < n and source[idx + 2] == "\n":
+                    idx += 3
+                else:
+                    idx += 2
+                continue
+            idx += 2
+            continue
+        if ch in ("\n", "\r"):
+            return None
+        if ch == quote:
+            return idx + 1
+        idx += 1
+    return None
+
+
+def _can_start_js_quote(
+    source: str, pos: int, quote: str, prev_token: str | None
+) -> bool:
+    """Reject JSX prose contractions/possessives (`don't`, `{user}'s`, `<b>Bob</b>'s`)."""
+    if quote == "'" and pos > 0:
+        prev_ch = source[pos - 1]
+        if prev_ch.isalnum() or prev_ch in ("_", "$"):
+            return prev_token in _JS_REGEX_PRECEDING_KEYWORDS
+        if prev_ch in ("}", ")", "]"):
+            return False
+        if prev_ch == ">" and source[max(0, pos - 2) : pos] != "=>":
+            return False
+    return True
 
 
 def _can_precede_js_regex(prev_token: str | None, next_ch: str) -> bool:
@@ -343,8 +388,16 @@ def _scan_js_template_expr(source: str, start: int) -> int:
             idx = n if end_c == -1 else end_c + 2
             continue
         if ch in ('"', "'"):
-            idx = _scan_escaped_quote(source, idx, ch)
-            prev_token = '"'
+            if _can_start_js_quote(source, idx, ch, prev_token):
+                q_end = _try_scan_single_line_quote(
+                    source, idx, ch, allow_escaped_newline=True
+                )
+                if q_end is not None:
+                    idx = q_end
+                    prev_token = '"'
+                    continue
+            prev_token = ch
+            idx += 1
             continue
         if ch == "`":
             idx = _scan_js_template(source, idx)
@@ -415,10 +468,17 @@ def _sanitize_js_ts(source: str) -> str:
             idx = end
             continue
         if ch in ('"', "'"):
-            end = _scan_escaped_quote(source, idx, ch)
-            _blank_as_quoted_placeholder(out, idx, end)
-            prev_token = '"'
-            idx = end
+            if _can_start_js_quote(source, idx, ch, prev_token):
+                q_end = _try_scan_single_line_quote(
+                    source, idx, ch, allow_escaped_newline=True
+                )
+                if q_end is not None:
+                    _blank_as_quoted_placeholder(out, idx, q_end)
+                    prev_token = '"'
+                    idx = q_end
+                    continue
+            prev_token = ch
+            idx += 1
             continue
         if ch == "`":
             end = _scan_js_template(source, idx)
@@ -478,9 +538,14 @@ def _sanitize_go(source: str) -> str:
             continue
         ch = source[idx]
         if ch in ('"', "'"):
-            end = _scan_escaped_quote(source, idx, ch)
-            _blank_as_quoted_placeholder(out, idx, end)
-            idx = end
+            q_end = _try_scan_single_line_quote(
+                source, idx, ch, allow_escaped_newline=False
+            )
+            if q_end is not None:
+                _blank_as_quoted_placeholder(out, idx, q_end)
+                idx = q_end
+                continue
+            idx += 1
             continue
         if ch == "`":
             close = source.find("`", idx + 1)
@@ -629,9 +694,14 @@ def _sanitize_java(source: str) -> str:
             continue
         ch = source[idx]
         if ch in ('"', "'"):
-            end = _scan_escaped_quote(source, idx, ch)
-            _blank_as_quoted_placeholder(out, idx, end)
-            idx = end
+            q_end = _try_scan_single_line_quote(
+                source, idx, ch, allow_escaped_newline=False
+            )
+            if q_end is not None:
+                _blank_as_quoted_placeholder(out, idx, q_end)
+                idx = q_end
+                continue
+            idx += 1
             continue
         idx += 1
     return "".join(out)
@@ -717,61 +787,102 @@ def _skip_ts_type_annotation(
 ) -> int:
     """Advance past a TypeScript `: Type` annotation (starting right after `:`)."""
     expect_type = True
+    last_end = pos
     while pos < limit:
+        ws_start = pos
         pos = _skip_ws(clean, pos, limit)
+        saw_nl = "\n" in clean[ws_start:pos]
         if pos >= limit:
             break
         two = clean[pos : pos + 2]
         if two == "=>":
             if not allow_top_level_fat_arrow:
-                return pos
+                return last_end
             pos += 2
+            last_end = pos
             expect_type = True
             continue
         ch = clean[pos]
-        if ch == ";":
-            return pos
+        if ch in (";", ",", "@"):
+            return last_end
         if ch == "=" and two != "=>":
-            return pos
+            return last_end
         if ch == "{":
             if expect_type:
                 pos = _skip_balanced(clean, pos, "{", "}", limit)
+                last_end = pos
                 expect_type = False
                 continue
-            return pos
+            return last_end
         if ch == "(":
+            if not expect_type:
+                return last_end
             pos = _skip_balanced(clean, pos, "(", ")", limit)
+            last_end = pos
             expect_type = False
             continue
         if ch == "[":
+            if not expect_type and saw_nl:
+                return last_end
             pos = _skip_balanced(clean, pos, "[", "]", limit)
+            last_end = pos
             expect_type = False
             continue
         if ch == "<":
+            if not expect_type and saw_nl:
+                return last_end
             pos = _skip_angles(clean, pos, limit)
+            last_end = pos
             expect_type = False
             continue
         if ch in "|&?:":
             pos += 1
+            last_end = pos
+            expect_type = True
+            continue
+        if ch == ".":
+            pos += 1
+            last_end = pos
             expect_type = True
             continue
         if ch == '"':
+            if not expect_type:
+                return last_end
             end_q = clean.find('"', pos + 1)
             pos = limit if end_q == -1 else end_q + 1
+            last_end = pos
             expect_type = False
             continue
         m_ident = JS_IDENT_RE.match(clean, pos)
         if m_ident:
             word = m_ident.group(0)
+            if not expect_type:
+                if word in ("extends", "is"):
+                    pos = m_ident.end()
+                    last_end = pos
+                    expect_type = True
+                    continue
+                return last_end
             pos = m_ident.end()
+            if word == "import":
+                p_paren = _skip_ws(clean, pos, limit)
+                if p_paren < limit and clean[p_paren] == "(":
+                    pos = _skip_balanced(clean, p_paren, "(", ")", limit)
+                last_end = pos
+                expect_type = False
+                continue
+            last_end = pos
             expect_type = word in _TS_TYPE_PREFIX_KEYWORDS
             continue
-        if ch in ".-0123456789":
+        if expect_type and (ch == "-" or ch.isdigit()):
             pos += 1
+            while pos < limit and (clean[pos].isalnum() or clean[pos] in "._"):
+                pos += 1
+            last_end = pos
             expect_type = False
             continue
         break
-    return pos
+    return last_end
 
 
 def _scan_ts_type_rhs(clean: str, pos: int, limit: int) -> tuple[int, int]:
@@ -935,7 +1046,7 @@ def _scan_ts_initializer(clean: str, pos: int, limit: int) -> tuple[int, int]:
             if not expect_cont:
                 if word in {"as", "satisfies"}:
                     pos = _skip_ts_type_annotation(
-                        clean, m_ident.end(), limit, allow_top_level_fat_arrow=False
+                        clean, m_ident.end(), limit, allow_top_level_fat_arrow=True
                     )
                     last_end = max(last_end, pos - 1)
                     expect_cont = False
@@ -1098,15 +1209,13 @@ def _scan_ts_class_body(
             pos = _skip_ws(clean, _skip_angles(clean, pos, limit), limit)
 
         if pos < limit and clean[pos] == "(":
-            pos = _skip_ws(clean, _skip_balanced(clean, pos, "(", ")", limit), limit)
+            after_sig = _skip_balanced(clean, pos, "(", ")", limit)
+            pos = _skip_ws(clean, after_sig, limit)
             if pos < limit and clean[pos] == ":":
-                pos = _skip_ws(
-                    clean,
-                    _skip_ts_type_annotation(
-                        clean, pos + 1, limit, allow_top_level_fat_arrow=True
-                    ),
-                    limit,
+                after_sig = _skip_ts_type_annotation(
+                    clean, pos + 1, limit, allow_top_level_fat_arrow=True
                 )
+                pos = _skip_ws(clean, after_sig, limit)
             if pos < limit and clean[pos] == "{":
                 body_end = _skip_balanced(clean, pos, "{", "}", limit)
                 mem_end = body_end - 1
@@ -1115,7 +1224,7 @@ def _scan_ts_class_body(
                 mem_end = pos
                 pos += 1
             else:
-                mem_end = max(member_start, pos - 1)
+                mem_end = max(member_start, after_sig - 1)
             if mem_name != "constructor":
                 span = (lines.line_at(member_start), lines.line_at(mem_end))
                 _record_symbol(symbols, mem_name, span)
@@ -1128,7 +1237,7 @@ def _scan_ts_class_body(
             pos = _skip_ws(
                 clean,
                 _skip_ts_type_annotation(
-                    clean, pos + 1, limit, allow_top_level_fat_arrow=False
+                    clean, pos + 1, limit, allow_top_level_fat_arrow=True
                 ),
                 limit,
             )
@@ -1214,20 +1323,20 @@ def _index_ts_js(source: str) -> SymbolIndex:
                 pos = _skip_ws(clean, pos + 1, n)
             m_fn = JS_IDENT_RE.match(clean, pos)
             fn_name = m_fn.group(0) if m_fn else ""
+            after_sig = m_fn.end() if m_fn else pos
             if m_fn:
                 pos = _skip_ws(clean, m_fn.end(), n)
             if pos < n and clean[pos] == "<":
-                pos = _skip_ws(clean, _skip_angles(clean, pos, n), n)
+                after_sig = _skip_angles(clean, pos, n)
+                pos = _skip_ws(clean, after_sig, n)
             if pos < n and clean[pos] == "(":
-                pos = _skip_ws(clean, _skip_balanced(clean, pos, "(", ")", n), n)
+                after_sig = _skip_balanced(clean, pos, "(", ")", n)
+                pos = _skip_ws(clean, after_sig, n)
             if pos < n and clean[pos] == ":":
-                pos = _skip_ws(
-                    clean,
-                    _skip_ts_type_annotation(
-                        clean, pos + 1, n, allow_top_level_fat_arrow=True
-                    ),
-                    n,
+                after_sig = _skip_ts_type_annotation(
+                    clean, pos + 1, n, allow_top_level_fat_arrow=True
                 )
+                pos = _skip_ws(clean, after_sig, n)
             if pos < n and clean[pos] == "{":
                 body_end = _skip_balanced(clean, pos, "{", "}", n)
                 end_offset = body_end - 1
@@ -1236,7 +1345,7 @@ def _index_ts_js(source: str) -> SymbolIndex:
                 end_offset = pos
                 pos += 1
             else:
-                end_offset = max(decl_start, pos - 1)
+                end_offset = max(decl_start, after_sig - 1)
             if fn_name:
                 _record_symbol(
                     symbols,
@@ -1336,7 +1445,7 @@ def _index_ts_js(source: str) -> SymbolIndex:
                         pos = _skip_ws(
                             clean,
                             _skip_ts_type_annotation(
-                                clean, pos + 1, n, allow_top_level_fat_arrow=False
+                                clean, pos + 1, n, allow_top_level_fat_arrow=True
                             ),
                             n,
                         )
@@ -1347,19 +1456,18 @@ def _index_ts_js(source: str) -> SymbolIndex:
                     if not m_vname:
                         break
                     vname = m_vname.group(0)
+                    end_offset = m_vname.end() - 1
                     pos = _skip_ws(clean, m_vname.end(), n)
                     if pos < n and clean[pos] == "!":
+                        end_offset = pos
                         pos = _skip_ws(clean, pos + 1, n)
                     if pos < n and clean[pos] == ":":
-                        pos = _skip_ws(
-                            clean,
-                            _skip_ts_type_annotation(
-                                clean, pos + 1, n, allow_top_level_fat_arrow=False
-                            ),
-                            n,
+                        after_type = _skip_ts_type_annotation(
+                            clean, pos + 1, n, allow_top_level_fat_arrow=True
                         )
+                        end_offset = max(end_offset, after_type - 1)
+                        pos = _skip_ws(clean, after_type, n)
                     is_fn = False
-                    end_offset = m_vname.end() - 1
                     if pos < n and clean[pos] == "=":
                         rhs_pos = pos + 1
                         is_fn = _is_ts_func_initializer(clean, rhs_pos, n)

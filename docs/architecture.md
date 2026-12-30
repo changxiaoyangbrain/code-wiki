@@ -36,7 +36,7 @@ flowchart LR
 - **Skill Instructions & Guardrails**: [SKILL.md](../skills/code-wiki/SKILL.md#L1-L100)
 - **Configuration & Zero-Config Discovery**: [verify_code_wiki_links.py](../skills/code-wiki/scripts/verify_code_wiki_links.py#L178-L352 "symbol:load_wiki_config")
 - **Markdown Link & Balanced-Bracket Parser**: [verify_code_wiki_links.py](../skills/code-wiki/scripts/verify_code_wiki_links.py#L417-L571 "symbol:_extract_markdown_link_specs")
-- **Multi-Language Symbol Span Engine**: [symbol_indexers.py](../skills/code-wiki/scripts/symbol_indexers.py#L2248-L2283 "symbol:load_file_symbols")
+- **Multi-Language Symbol Span Engine**: [symbol_indexers.py](../skills/code-wiki/scripts/symbol_indexers.py#L2356-L2391 "symbol:load_file_symbols")
 - **Git Baseline & Graded `source-drift` Detector**: [verify_code_wiki_links.py](../skills/code-wiki/scripts/verify_code_wiki_links.py#L710-L787 "symbol:_collect_doc_source_drifts")
 - **Top-Level Orchestrator & CLI Entry**: [verify_code_wiki_links.py](../skills/code-wiki/scripts/verify_code_wiki_links.py#L1404-L1592 "symbols:verify_paths_detailed,main")
 - **Composite GitHub Action**: [action.yml](../action.yml#L1-L103)

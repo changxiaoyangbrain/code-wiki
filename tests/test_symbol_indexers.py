@@ -129,6 +129,85 @@ def test_typescript_tsx_symbols_and_object_return_types(tmp_path: Path) -> None:
     ):
         assert compact_idx.symbols.get(sym) == [(1, 1)], f"Missing {sym} in {compact_idx.symbols}"
 
+    semifree_file = tmp_path / "semifree.ts"
+    semifree_file.write_text(
+        "export abstract class SemiFreeController {\n"
+        "  private logger: Logger\n"
+        "  abstract init(): void\n"
+        "  async create(dto: OrderDto) {\n"
+        "    return dto\n"
+        "  }\n"
+        "  fetchField: (id: string) => Promise<OrderDto> = async (id) => {\n"
+        "    return { id }\n"
+        "  }\n"
+        "  run() {\n"
+        "    return true\n"
+        "  }\n"
+        "}\n"
+        "\n"
+        "let currentOrder: OrderDto\n"
+        "export const loadOrderById: (id: string) => Promise<OrderDto> = async (id) => {\n"
+        "  return { id }\n"
+        "}\n"
+        "export function afterTypedArrow() {\n"
+        "  return currentOrder\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    sf_idx = si.load_file_symbols(semifree_file, {})
+    assert sf_idx.symbols["SemiFreeController"] == [(1, 13)]
+    assert sf_idx.symbols["SemiFreeController.init"] == [(3, 3)]
+    assert sf_idx.symbols["SemiFreeController.create"] == [(4, 6)]
+    assert sf_idx.symbols["create"] == [(4, 6)]
+    assert sf_idx.symbols["SemiFreeController.fetchField"] == [(7, 9)]
+    assert sf_idx.symbols["fetchField"] == [(7, 9)]
+    assert sf_idx.symbols["SemiFreeController.run"] == [(10, 12)]
+    assert sf_idx.symbols["loadOrderById"] == [(16, 18)]
+    assert sf_idx.symbols["afterTypedArrow"] == [(19, 21)]
+
+
+def test_tsx_jsx_apostrophes_and_unclosed_quotes_preserve_subsequent_symbols(
+    tmp_path: Path,
+) -> None:
+    si = _load_symbol_indexers()
+
+    tsx_file = tmp_path / "EmptyState.tsx"
+    tsx_file.write_text(
+        "export const EmptyState = () => (\n"
+        "  <p>You don't have orders.</p>\n"
+        ");\n"
+        "\n"
+        "export function formatStatus() {\n"
+        "  return 'created';\n"
+        "}\n"
+        "\n"
+        "export class OrderView {\n"
+        "  renderCopy(user: string) {\n"
+        "    return <span>{user}'s order isn't ready</span>;\n"
+        "  }\n"
+        "\n"
+        "  nextMethod() {\n"
+        "    const cont = 'line1 \\\n"
+        "line2 {';\n"
+        "    return cont;\n"
+        "  }\n"
+        "}\n"
+        "\n"
+        "export function Msg() { return <p>Don't</p>; }\n"
+        "export const AfterMsg = () => <div>OK</div>;\n",
+        encoding="utf-8",
+    )
+
+    idx = si.load_file_symbols(tsx_file, {})
+    assert idx.parse_error is None
+    assert idx.symbols["EmptyState"] == [(1, 3)]
+    assert idx.symbols["formatStatus"] == [(5, 7)]
+    assert idx.symbols["OrderView"] == [(9, 19)]
+    assert idx.symbols["OrderView.renderCopy"] == [(10, 12)]
+    assert idx.symbols["OrderView.nextMethod"] == [(14, 18)]
+    assert idx.symbols["Msg"] == [(21, 21)]
+    assert idx.symbols["AfterMsg"] == [(22, 22)]
+
 
 def test_go_functions_pointer_receivers_types_and_consts(tmp_path: Path) -> None:
     si = _load_symbol_indexers()
