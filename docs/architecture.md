@@ -1,6 +1,6 @@
 # Code Wiki Architecture (v0.2.0)
 
-> **Code Wiki Baseline**: Verified against commit `8f9f2e2` (Updated: `2026-12-30`).
+> **Code Wiki Baseline**: Verified against commit `c0dba6d` (Updated: `2026-12-30`).
 
 This living architecture document describes `code-wiki` v0.2.0 itself and is continuously dogfooded in CI via `uses: ./` with `fail-on-drift: "true"`, `impact-range`, and `export-html`.
 
@@ -40,7 +40,7 @@ flowchart LR
 
 - **Skill Instructions & Guardrails**: [SKILL.md](../skills/code-wiki/SKILL.md#L1-L133)
 - **Unified 5-Subcommand CLI Dispatcher**: [code_wiki.py](../skills/code-wiki/scripts/code_wiki.py#L22-L89 "symbols:build_parser,main")
-- **Multi-Language Symbol Span Engine (10 Extensions)**: [symbol_indexers.py](../skills/code-wiki/scripts/symbol_indexers.py#L2542-L2577 "symbol:load_file_symbols")
+- **Multi-Language Symbol Span Engine (10 Extensions)**: [symbol_indexers.py](../skills/code-wiki/scripts/symbol_indexers.py#L2710-L2745 "symbol:load_file_symbols")
 - **Configuration & Zero-Config Discovery**: [verify_code_wiki_links.py](../skills/code-wiki/scripts/verify_code_wiki_links.py#L178-L352 "symbol:load_wiki_config")
 - **Markdown Link & Balanced-Bracket Parser**: [verify_code_wiki_links.py](../skills/code-wiki/scripts/verify_code_wiki_links.py#L417-L571 "symbol:_extract_markdown_link_specs")
 - **Git Baseline & Graded `source-drift` Detector**: [verify_code_wiki_links.py](../skills/code-wiki/scripts/verify_code_wiki_links.py#L710-L787 "symbol:_collect_doc_source_drifts")
