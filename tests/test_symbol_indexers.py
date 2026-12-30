@@ -692,3 +692,174 @@ def test_validator_enforces_multilang_explicit_and_implicit_symbol_drift_and_int
     )
     nul_violations = validator.verify_paths(tmp_path, [readme_md], skip_git_check=True)
     assert [v.rule for v in nul_violations] == ["ast-parse"]
+
+
+def test_spec_5_2_constructors_namespaces_react_wrappers_go_vars_and_rust_escaped_quote(
+    tmp_path: Path,
+) -> None:
+    si = _load_symbol_indexers()
+
+    # 1. TS/TSX constructors, namespaces/modules, and (React.)?(memo|forwardRef)
+    tsx_file = tmp_path / "spec52.tsx"
+    tsx_file.write_text(
+        "export class PaymentClient {\n"
+        "  @Inject()\n"
+        "  constructor(private readonly apiKey: string) {\n"
+        "    void this.apiKey;\n"
+        "  }\n"
+        "}\n"
+        "\n"
+        "export namespace Billing {\n"
+        "  export function formatInvoice(cents: number): string {\n"
+        "    return String(cents);\n"
+        "  }\n"
+        "  export class InvoiceStore {\n"
+        "    constructor() {}\n"
+        "    save(): boolean {\n"
+        "      return true;\n"
+        "    }\n"
+        "  }\n"
+        "  export interface LineItem {\n"
+        "    sku: string;\n"
+        "  }\n"
+        "  export type Cents = number;\n"
+        "  export enum TaxKind {\n"
+        "    Vat = 1,\n"
+        "  }\n"
+        "  export const TAX_RATE = 20;\n"
+        "}\n"
+        "\n"
+        "module LegacyBilling {\n"
+        "  export function migrate(): boolean {\n"
+        "    return true;\n"
+        "  }\n"
+        "}\n"
+        "\n"
+        "export const renderMemoRow = memo(({ label }: { label: string }) => <div>{label}</div>);\n"
+        "export const renderTypedMemo = React.memo<{ id: string }>(({ id }) => {\n"
+        "  return <span>{id}</span>;\n"
+        "});\n"
+        "export const focusableField = forwardRef((props: { name: string }, _ref: unknown) => (\n"
+        "  <input name={props.name} />\n"
+        "));\n"
+        "export const typedForwardField = React.forwardRef<\n"
+        "  HTMLInputElement,\n"
+        "  { label: string }\n"
+        ">((props, _ref) => {\n"
+        "  return <input aria-label={props.label} />;\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    tsx_idx = si.load_file_symbols(tsx_file, {})
+    assert tsx_idx.parse_error is None
+    assert tsx_idx.symbols.get("PaymentClient") == [(1, 6)]
+    assert tsx_idx.symbols.get("PaymentClient.constructor") == [(2, 5)]
+    assert (2, 5) in tsx_idx.symbols.get("constructor", [])
+    assert tsx_idx.symbols.get("Billing") == [(8, 26)]
+    assert tsx_idx.symbols.get("formatInvoice") == [(9, 11)]
+    assert tsx_idx.symbols.get("Billing.formatInvoice") == [(9, 11)]
+    assert tsx_idx.symbols.get("InvoiceStore") == [(12, 17)]
+    assert tsx_idx.symbols.get("Billing.InvoiceStore") == [(12, 17)]
+    assert tsx_idx.symbols.get("InvoiceStore.constructor") == [(13, 13)]
+    assert tsx_idx.symbols.get("Billing.InvoiceStore.constructor") == [(13, 13)]
+    assert tsx_idx.symbols.get("InvoiceStore.save") == [(14, 16)]
+    assert tsx_idx.symbols.get("Billing.InvoiceStore.save") == [(14, 16)]
+    assert tsx_idx.symbols.get("LineItem") == [(18, 20)]
+    assert tsx_idx.symbols.get("Billing.LineItem") == [(18, 20)]
+    assert tsx_idx.symbols.get("Cents") == [(21, 21)]
+    assert tsx_idx.symbols.get("Billing.Cents") == [(21, 21)]
+    assert tsx_idx.symbols.get("TaxKind") == [(22, 24)]
+    assert tsx_idx.symbols.get("Billing.TaxKind") == [(22, 24)]
+    assert tsx_idx.symbols.get("TAX_RATE") == [(25, 25)]
+    assert tsx_idx.symbols.get("Billing.TAX_RATE") == [(25, 25)]
+    assert tsx_idx.symbols.get("LegacyBilling") == [(28, 32)]
+    assert tsx_idx.symbols.get("migrate") == [(29, 31)]
+    assert tsx_idx.symbols.get("LegacyBilling.migrate") == [(29, 31)]
+    assert tsx_idx.symbols.get("renderMemoRow") == [(34, 34)]
+    assert tsx_idx.symbols.get("renderTypedMemo") == [(35, 37)]
+    assert tsx_idx.symbols.get("focusableField") == [(38, 40)]
+    assert tsx_idx.symbols.get("typedForwardField") == [(41, 46)]
+
+    cjs_file = tmp_path / "legacy.cjs"
+    cjs_file.write_text(
+        "module.exports = { ok: true };\n"
+        "function afterCommonJsExports() {\n"
+        "  return 1;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cjs_idx = si.load_file_symbols(cjs_file, {})
+    assert cjs_idx.symbols.get("afterCommonJsExports") == [(2, 4)]
+
+    # 2. Go top-level single and grouped `var`
+    go_file = tmp_path / "vars.go"
+    go_file.write_text(
+        "package config\n"
+        "\n"
+        "var DefaultTimeout = 30\n"
+        "var ErrRead, ErrWrite = 1, 2\n"
+        "\n"
+        "var (\n"
+        "\tGlobalPort = 8080\n"
+        "\tGlobalHost string\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    go_idx = si.load_file_symbols(go_file, {})
+    assert go_idx.symbols.get("DefaultTimeout") == [(3, 3)]
+    assert go_idx.symbols.get("ErrRead") == [(4, 4)]
+    assert go_idx.symbols.get("ErrWrite") == [(4, 4)]
+    assert go_idx.symbols.get("GlobalPort") == [(7, 7)]
+    assert go_idx.symbols.get("GlobalHost") == [(8, 8)]
+
+    # 3. Java constructors (annotated class constructor & compact record constructor)
+    java_file = tmp_path / "LedgerService.java"
+    java_file.write_text(
+        "package com.example.ledger;\n"
+        "\n"
+        "public class LedgerService {\n"
+        "    private final String url;\n"
+        "\n"
+        "    @Autowired\n"
+        "    public LedgerService(String url) {\n"
+        "        this.url = url;\n"
+        "    }\n"
+        "\n"
+        "    public String endpoint() {\n"
+        "        return this.url;\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "public record LedgerEntry(String id) {\n"
+        "    public LedgerEntry {\n"
+        "        if (id == null) {\n"
+        "            throw new IllegalArgumentException();\n"
+        "        }\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    java_idx = si.load_file_symbols(java_file, {})
+    assert java_idx.symbols.get("LedgerService.LedgerService") == [(6, 9)]
+    assert java_idx.symbols.get("LedgerService") == [(3, 14), (6, 9)]
+    assert java_idx.symbols.get("LedgerService.endpoint") == [(11, 13)]
+    assert java_idx.symbols.get("LedgerEntry.LedgerEntry") == [(17, 21)]
+    assert java_idx.symbols.get("LedgerEntry") == [(16, 22), (17, 21)]
+
+    # 4. Rust escaped single-quote char literal `'\''` consumes its closing quote
+    assert si._try_scan_rust_char_literal("'\\''", 0) == 4
+    rs_file = tmp_path / "escaped_quote.rs"
+    rs_file.write_text(
+        "pub fn is_quote_or_brace(ch: char) -> bool {\n"
+        "    matches!(ch, '\\''|'{')\n"
+        "}\n"
+        "\n"
+        "pub fn after_escaped_quote() -> i32 {\n"
+        "    42\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    rs_idx = si.load_file_symbols(rs_file, {})
+    assert rs_idx.symbols.get("is_quote_or_brace") == [(1, 3)]
+    assert rs_idx.symbols.get("after_escaped_quote") == [(5, 7)]
+

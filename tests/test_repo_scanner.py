@@ -443,3 +443,62 @@ def test_init_handles_nextjs_home_segment_and_hash_filenames(tmp_path: Path) -> 
     assert len(created) == 2
     assert validator.verify_paths(repo, skip_git_check=True) == []
 
+
+def test_init_skips_syntax_broken_python_entrypoints_and_gitignored_root_readmes(
+    tmp_path: Path,
+) -> None:
+    scanner = _load_scanner()
+    validator = _load_validator()
+
+    repo = tmp_path / "cookiecutter_style_repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / ".gitignore").write_text("README.local.md\n", encoding="utf-8")
+    (repo / "README.md").write_text(
+        "# Tracked Readme\n\nValid tracked overview.\n",
+        encoding="utf-8",
+    )
+    (repo / "README.local.md").write_text(
+        "# Local Developer Scratch Notes\n\nShould stay gitignored.\n",
+        encoding="utf-8",
+    )
+    # High-priority entrypoint filename (`app.py`) with Jinja template syntax invalid in Python AST
+    (repo / "src" / "app.py").write_text(
+        "def {{ cookiecutter.entrypoint_name }}():\n"
+        "    return True\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "service.py").write_text(
+        "class OrderService:\n"
+        "    def process(self) -> bool:\n"
+        "        return True\n",
+        encoding="utf-8",
+    )
+
+    _git_init_and_commit(repo)
+
+    created = scanner.init_code_wiki(repo)
+    assert len(created) == 2
+
+    cfg = json.loads((repo / ".code-wiki.json").read_text(encoding="utf-8"))
+    assert "README.md" in cfg["support_files"]
+    assert "README.local.md" not in cfg["support_files"]
+
+    arch_md = (repo / "docs" / "architecture.md").read_text(encoding="utf-8")
+    assert "src/app.py" not in arch_md
+    assert "src/service.py" in arch_md
+
+    # Simulating a clean CI checkout where gitignored README.local.md is absent must still pass
+    (repo / "README.local.md").unlink()
+    assert validator.verify_paths(repo, fail_on_drift=True) == []
+
+    # Repo where the ONLY source file is a syntax-broken template must also pass init self-check
+    only_broken = tmp_path / "only_broken_template"
+    only_broken.mkdir()
+    (only_broken / "main.py").write_text(
+        "def {{ cookiecutter.fn }}():\n    pass\n",
+        encoding="utf-8",
+    )
+    assert len(scanner.init_code_wiki(only_broken)) == 2
+    assert validator.verify_paths(only_broken, skip_git_check=True) == []
+
+

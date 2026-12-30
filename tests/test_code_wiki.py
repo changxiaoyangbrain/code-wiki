@@ -953,6 +953,7 @@ def test_unified_cli_installer_and_action_v02_features(tmp_path: Path) -> None:
 
     # Execute action.yml's composite runner bash script end-to-end
     runner_script = _extract_action_runner_script(action_text)
+    assert "${{ inputs." not in runner_script
     base_action_env = {
         **os.environ,
         "CODE_WIKI_CLI": str(code_wiki_cli),

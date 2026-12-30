@@ -186,7 +186,7 @@ def _resolve_markdown_link_symbols(
     if explicit:
         return tuple(dict.fromkeys(explicit))
 
-    if not supports_symbol_indexing(resolved_target):
+    if not resolved_target.is_file() or not supports_symbol_indexing(resolved_target):
         return ()
 
     sym_index = load_file_symbols(resolved_target, sym_cache)
@@ -312,16 +312,23 @@ def build_wiki_xref(
                         or dest.startswith("#")
                         or dest.lower().startswith(IGNORED_SCHEMES)
                         or _URI_SCHEME_RE.match(dest)
+                        or _sanitize_link_href(dest) is None
                     ):
                         continue
 
                     target_part, sep, anchor = dest.partition("#")
                     decoded_target = unquote(target_part)
-                    if not decoded_target or Path(decoded_target).is_absolute():
+                    if (
+                        not decoded_target
+                        or decoded_target.endswith(("/", "\\"))
+                        or Path(decoded_target).is_absolute()
+                    ):
                         continue
 
                     resolved = (target.parent / decoded_target).resolve()
-                    if not _is_inside_repo(root, resolved) or not resolved.is_file():
+                    if not _is_inside_repo(root, resolved) or not (
+                        resolved.is_file() or not resolved.exists()
+                    ):
                         continue
 
                     target_rel = _display_path(root, resolved)
@@ -404,10 +411,15 @@ def build_wiki_xref(
                     if not isinstance(loc_path, str) or not loc_path.strip():
                         continue
                     loc_path_clean = loc_path.strip()
-                    if Path(loc_path_clean).is_absolute():
+                    if (
+                        loc_path_clean.endswith(("/", "\\"))
+                        or Path(loc_path_clean).is_absolute()
+                    ):
                         continue
                     resolved = (root / loc_path_clean).resolve()
-                    if not _is_inside_repo(root, resolved) or not resolved.is_file():
+                    if not _is_inside_repo(root, resolved) or not (
+                        resolved.is_file() or not resolved.exists()
+                    ):
                         continue
 
                     target_rel = _display_path(root, resolved)
@@ -513,8 +525,19 @@ def _git_rev_exists(repo_root: Path, rev: str) -> bool:
 
 
 def _git_diff_names(repo_root: Path, range_spec: str) -> list[str] | None:
+    if range_spec.lstrip().startswith("-"):
+        return None
     proc = subprocess.run(
-        ["git", "-C", str(repo_root), "diff", "--name-only", "-z", range_spec],
+        [
+            "git",
+            "-C",
+            str(repo_root),
+            "diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            range_spec,
+        ],
         capture_output=True,
         text=True,
         check=False,
@@ -544,6 +567,9 @@ def _resolve_git_range_files(repo_root: Path, git_range: str) -> list[str]:
         or spec in ("..", "...")
         or not base
         or not head
+        or spec.startswith("-")
+        or base.startswith("-")
+        or head.startswith("-")
         or bool(_ZERO_SHA_RE.match(base))
         or bool(_ZERO_SHA_RE.match(head))
     )

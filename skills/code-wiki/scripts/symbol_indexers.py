@@ -594,7 +594,9 @@ def _try_scan_rust_char_literal(source: str, quote_pos: int) -> int | None:
         return None
     nxt = source[quote_pos + 1]
     if nxt == "\\":
-        idx = quote_pos + 2
+        if source[quote_pos + 2] == "\n":
+            return None
+        idx = quote_pos + 3
         while idx < n and source[idx] != "\n":
             if source[idx] == "'":
                 return idx + 1
@@ -1020,7 +1022,7 @@ def _scan_ts_type_rhs(clean: str, pos: int, limit: int) -> tuple[int, int]:
 
 
 def _is_ts_func_initializer(clean: str, pos: int, limit: int) -> bool:
-    """Return True if expression at `pos` (right after `=`) is a function or arrow function."""
+    """Return True if expression at `pos` (right after `=`) is a function, arrow function, or React memo/forwardRef wrapper."""
     p = _skip_ws(clean, pos, limit)
     if p >= limit:
         return False
@@ -1034,6 +1036,23 @@ def _is_ts_func_initializer(clean: str, pos: int, limit: int) -> bool:
         after_ident = _skip_ws(clean, m.end(), limit)
         if clean[after_ident : after_ident + 2] == "=>":
             return True
+        callee = m.group(0)
+        after_callee = after_ident
+        if callee == "React" and after_callee < limit and clean[after_callee] == ".":
+            p_prop = _skip_ws(clean, after_callee + 1, limit)
+            m_prop = JS_IDENT_RE.match(clean, p_prop)
+            if m_prop:
+                callee = m_prop.group(0)
+                after_callee = _skip_ws(clean, m_prop.end(), limit)
+            else:
+                callee = ""
+        if callee in ("memo", "forwardRef"):
+            if after_callee < limit and clean[after_callee] == "<":
+                after_callee = _skip_ws(
+                    clean, _skip_angles(clean, after_callee, limit), limit
+                )
+            if after_callee < limit and clean[after_callee] == "(":
+                return True
     if p < limit and clean[p] == "<":
         p = _skip_ws(clean, _skip_angles(clean, p, limit), limit)
     if p < limit and clean[p] == "(":
@@ -1066,10 +1085,18 @@ def _scan_ts_initializer(clean: str, pos: int, limit: int) -> tuple[int, int]:
             return last_end, pos
         if not expect_cont and ch == "@":
             return last_end, pos
-        if saw_nl and not expect_cont and ch not in ".([?+-*|&:":
+        if saw_nl and not expect_cont and ch not in ".([?+-*|&:<":
             m_kw = JS_IDENT_RE.match(clean, pos)
             if not (m_kw and m_kw.group(0) in {"as", "satisfies", "in", "instanceof"}):
                 return last_end, pos
+        if not expect_cont and ch == "<":
+            after_ang = _skip_angles(clean, pos, limit)
+            after_ang_ws = _skip_ws(clean, after_ang, limit)
+            if after_ang > pos and after_ang_ws < limit and clean[after_ang_ws] == "(":
+                last_end = after_ang - 1
+                pos = after_ang
+                expect_cont = False
+                continue
         if ch == "{":
             end_b = _skip_balanced(clean, pos, "{", "}", limit)
             last_end = end_b - 1
@@ -1093,7 +1120,7 @@ def _scan_ts_initializer(clean: str, pos: int, limit: int) -> tuple[int, int]:
             pos += 2
             expect_cont = True
             continue
-        if ch in "=+-*/%|&?:!~^<>":
+        if ch in ".=+-*/%|&?:!~^<>":
             last_end = pos
             pos += 1
             expect_cont = True
@@ -1186,6 +1213,8 @@ def _scan_ts_class_body(
     cls_name: str,
     lines: _LineTable,
     symbols: dict[str, list[tuple[int, int]]],
+    *,
+    enclosing_ns: str | None = None,
 ) -> None:
     pos = start
     decor_start: int | None = None
@@ -1289,11 +1318,12 @@ def _scan_ts_class_body(
                 pos += 1
             else:
                 mem_end = max(member_start, after_sig - 1)
-            if mem_name != "constructor":
-                span = (lines.line_at(member_start), lines.line_at(mem_end))
-                _record_symbol(symbols, mem_name, span)
-                if cls_name:
-                    _record_symbol(symbols, f"{cls_name}.{mem_name}", span)
+            span = (lines.line_at(member_start), lines.line_at(mem_end))
+            _record_symbol(symbols, mem_name, span)
+            if cls_name:
+                _record_symbol(symbols, f"{cls_name}.{mem_name}", span)
+                if enclosing_ns:
+                    _record_symbol(symbols, f"{enclosing_ns}.{cls_name}.{mem_name}", span)
             decor_start = None
             continue
 
@@ -1318,6 +1348,8 @@ def _scan_ts_class_body(
                 _record_symbol(symbols, mem_name, span)
                 if cls_name:
                     _record_symbol(symbols, f"{cls_name}.{mem_name}", span)
+                    if enclosing_ns:
+                        _record_symbol(symbols, f"{enclosing_ns}.{cls_name}.{mem_name}", span)
             decor_start = None
             continue
 
@@ -1326,17 +1358,25 @@ def _scan_ts_class_body(
         decor_start = None
 
 
-def _index_ts_js(source: str) -> SymbolIndex:
-    clean = _sanitize_js_ts(source)
-    lines = _LineTable(clean)
-    symbols: dict[str, list[tuple[int, int]]] = {}
-    n = len(clean)
-    pos = 0
+def _scan_ts_scope(
+    clean: str,
+    start: int,
+    limit: int,
+    enclosing_ns: str | None,
+    lines: _LineTable,
+    symbols: dict[str, list[tuple[int, int]]],
+) -> None:
+    pos = start
     decor_start: int | None = None
 
-    while pos < n:
-        pos = _skip_ws(clean, pos, n)
-        if pos >= n:
+    def _record_scoped(name: str, span: tuple[int, int]) -> None:
+        _record_symbol(symbols, name, span)
+        if enclosing_ns:
+            _record_symbol(symbols, f"{enclosing_ns}.{name}", span)
+
+    while pos < limit:
+        pos = _skip_ws(clean, pos, limit)
+        if pos >= limit:
             break
         ch = clean[pos]
         if ch == ";":
@@ -1346,18 +1386,18 @@ def _index_ts_js(source: str) -> SymbolIndex:
         if ch == "@":
             if decor_start is None:
                 decor_start = pos
-            pos = _skip_decorator(clean, pos, n)
+            pos = _skip_decorator(clean, pos, limit)
             continue
 
         m_word = JS_IDENT_RE.match(clean, pos)
         if not m_word:
             decor_start = None
             if ch == "{":
-                pos = _skip_balanced(clean, pos, "{", "}", n)
+                pos = _skip_balanced(clean, pos, "{", "}", limit)
             elif ch == "(":
-                pos = _skip_balanced(clean, pos, "(", ")", n)
+                pos = _skip_balanced(clean, pos, "(", ")", limit)
             elif ch == "[":
-                pos = _skip_balanced(clean, pos, "[", "]", n)
+                pos = _skip_balanced(clean, pos, "[", "]", limit)
             else:
                 pos += 1
             continue
@@ -1366,7 +1406,7 @@ def _index_ts_js(source: str) -> SymbolIndex:
         kw = m_word.group(0)
         p = m_word.end()
         while kw in _TS_TOP_MODIFIERS:
-            p = _skip_ws(clean, p, n)
+            p = _skip_ws(clean, p, limit)
             m_next = JS_IDENT_RE.match(clean, p)
             if not m_next:
                 kw = ""
@@ -1375,44 +1415,43 @@ def _index_ts_js(source: str) -> SymbolIndex:
             p = m_next.end()
 
         if kw == "const":
-            p_after_const = _skip_ws(clean, p, n)
+            p_after_const = _skip_ws(clean, p, limit)
             m_enum = JS_IDENT_RE.match(clean, p_after_const)
             if m_enum and m_enum.group(0) == "enum":
                 kw = "enum"
                 p = m_enum.end()
 
         if kw == "function":
-            pos = _skip_ws(clean, p, n)
-            if pos < n and clean[pos] == "*":
-                pos = _skip_ws(clean, pos + 1, n)
+            pos = _skip_ws(clean, p, limit)
+            if pos < limit and clean[pos] == "*":
+                pos = _skip_ws(clean, pos + 1, limit)
             m_fn = JS_IDENT_RE.match(clean, pos)
             fn_name = m_fn.group(0) if m_fn else ""
             after_sig = m_fn.end() if m_fn else pos
             if m_fn:
-                pos = _skip_ws(clean, m_fn.end(), n)
-            if pos < n and clean[pos] == "<":
-                after_sig = _skip_angles(clean, pos, n)
-                pos = _skip_ws(clean, after_sig, n)
-            if pos < n and clean[pos] == "(":
-                after_sig = _skip_balanced(clean, pos, "(", ")", n)
-                pos = _skip_ws(clean, after_sig, n)
-            if pos < n and clean[pos] == ":":
+                pos = _skip_ws(clean, m_fn.end(), limit)
+            if pos < limit and clean[pos] == "<":
+                after_sig = _skip_angles(clean, pos, limit)
+                pos = _skip_ws(clean, after_sig, limit)
+            if pos < limit and clean[pos] == "(":
+                after_sig = _skip_balanced(clean, pos, "(", ")", limit)
+                pos = _skip_ws(clean, after_sig, limit)
+            if pos < limit and clean[pos] == ":":
                 after_sig = _skip_ts_type_annotation(
-                    clean, pos + 1, n, allow_top_level_fat_arrow=True
+                    clean, pos + 1, limit, allow_top_level_fat_arrow=True
                 )
-                pos = _skip_ws(clean, after_sig, n)
-            if pos < n and clean[pos] == "{":
-                body_end = _skip_balanced(clean, pos, "{", "}", n)
+                pos = _skip_ws(clean, after_sig, limit)
+            if pos < limit and clean[pos] == "{":
+                body_end = _skip_balanced(clean, pos, "{", "}", limit)
                 end_offset = body_end - 1
                 pos = body_end
-            elif pos < n and clean[pos] == ";":
+            elif pos < limit and clean[pos] == ";":
                 end_offset = pos
                 pos += 1
             else:
                 end_offset = max(decl_start, after_sig - 1)
             if fn_name:
-                _record_symbol(
-                    symbols,
+                _record_scoped(
                     fn_name,
                     (lines.line_at(decl_start), lines.line_at(end_offset)),
                 )
@@ -1420,54 +1459,111 @@ def _index_ts_js(source: str) -> SymbolIndex:
             continue
 
         if kw == "class":
-            pos = _skip_ws(clean, p, n)
+            pos = _skip_ws(clean, p, limit)
             m_cls = JS_IDENT_RE.match(clean, pos)
             cls_name = m_cls.group(0) if m_cls else ""
             if m_cls:
                 pos = m_cls.end()
-            while pos < n and clean[pos] != "{":
+            while pos < limit and clean[pos] != "{":
                 if clean[pos] == "<":
-                    pos = _skip_angles(clean, pos, n)
+                    pos = _skip_angles(clean, pos, limit)
                 elif clean[pos] == "(":
-                    pos = _skip_balanced(clean, pos, "(", ")", n)
+                    pos = _skip_balanced(clean, pos, "(", ")", limit)
                 elif clean[pos] == ";":
                     break
                 else:
                     pos += 1
-            if pos < n and clean[pos] == "{":
+            if pos < limit and clean[pos] == "{":
                 brace_start = pos
-                brace_end = _skip_balanced(clean, brace_start, "{", "}", n)
+                brace_end = _skip_balanced(clean, brace_start, "{", "}", limit)
                 if cls_name:
-                    _record_symbol(
-                        symbols,
+                    _record_scoped(
                         cls_name,
                         (lines.line_at(decl_start), lines.line_at(brace_end - 1)),
                     )
                 _scan_ts_class_body(
-                    clean, brace_start + 1, brace_end - 1, cls_name, lines, symbols
+                    clean,
+                    brace_start + 1,
+                    brace_end - 1,
+                    cls_name,
+                    lines,
+                    symbols,
+                    enclosing_ns=enclosing_ns,
                 )
                 pos = brace_end
             decor_start = None
             continue
 
+        if kw in ("namespace", "module"):
+            p_ns = _skip_ws(clean, p, limit)
+            if p_ns < limit and clean[p_ns] == '"':
+                end_q = clean.find('"', p_ns + 1, limit)
+                pos = limit if end_q == -1 else _skip_ws(clean, end_q + 1, limit)
+                if pos < limit and clean[pos] == "{":
+                    pos = _skip_balanced(clean, pos, "{", "}", limit)
+                elif pos < limit and clean[pos] == ";":
+                    pos += 1
+                decor_start = None
+                continue
+            m_ns = JS_IDENT_RE.match(clean, p_ns)
+            if m_ns:
+                ns_parts = [m_ns.group(0)]
+                p_cur = m_ns.end()
+                while True:
+                    p_dot = _skip_ws(clean, p_cur, limit)
+                    if p_dot < limit and clean[p_dot] == ".":
+                        p_seg = _skip_ws(clean, p_dot + 1, limit)
+                        m_seg = JS_IDENT_RE.match(clean, p_seg)
+                        if m_seg:
+                            ns_parts.append(m_seg.group(0))
+                            p_cur = m_seg.end()
+                            continue
+                    break
+                p_after_ns = _skip_ws(clean, p_cur, limit)
+                ns_name = ".".join(ns_parts)
+                full_ns = f"{enclosing_ns}.{ns_name}" if enclosing_ns else ns_name
+                if p_after_ns < limit and clean[p_after_ns] == "{":
+                    brace_start = p_after_ns
+                    brace_end = _skip_balanced(clean, brace_start, "{", "}", limit)
+                    _record_scoped(
+                        ns_name,
+                        (lines.line_at(decl_start), lines.line_at(brace_end - 1)),
+                    )
+                    _scan_ts_scope(
+                        clean, brace_start + 1, brace_end - 1, full_ns, lines, symbols
+                    )
+                    pos = brace_end
+                    decor_start = None
+                    continue
+                if kw == "namespace" and p_after_ns < limit and clean[p_after_ns] == ";":
+                    _record_scoped(
+                        ns_name,
+                        (lines.line_at(decl_start), lines.line_at(p_after_ns)),
+                    )
+                    pos = p_after_ns + 1
+                    decor_start = None
+                    continue
+            pos = p
+            decor_start = None
+            continue
+
         if kw in ("interface", "enum"):
-            pos = _skip_ws(clean, p, n)
+            pos = _skip_ws(clean, p, limit)
             m_name = JS_IDENT_RE.match(clean, pos)
             name = m_name.group(0) if m_name else ""
             if m_name:
                 pos = m_name.end()
-            while pos < n and clean[pos] != "{":
+            while pos < limit and clean[pos] != "{":
                 if clean[pos] == "<":
-                    pos = _skip_angles(clean, pos, n)
+                    pos = _skip_angles(clean, pos, limit)
                 elif clean[pos] == ";":
                     break
                 else:
                     pos += 1
-            if pos < n and clean[pos] == "{":
-                brace_end = _skip_balanced(clean, pos, "{", "}", n)
+            if pos < limit and clean[pos] == "{":
+                brace_end = _skip_balanced(clean, pos, "{", "}", limit)
                 if name:
-                    _record_symbol(
-                        symbols,
+                    _record_scoped(
                         name,
                         (lines.line_at(decl_start), lines.line_at(brace_end - 1)),
                     )
@@ -1476,16 +1572,19 @@ def _index_ts_js(source: str) -> SymbolIndex:
             continue
 
         if kw == "type":
-            pos_name = _skip_ws(clean, p, n)
+            pos_name = _skip_ws(clean, p, limit)
             m_tname = JS_IDENT_RE.match(clean, pos_name)
             if m_tname:
-                after_name = _skip_ws(clean, m_tname.end(), n)
-                if after_name < n and clean[after_name] == "<":
-                    after_name = _skip_ws(clean, _skip_angles(clean, after_name, n), n)
-                if after_name < n and clean[after_name] == "=" and clean[after_name : after_name + 2] != "=>":
-                    end_offset, pos = _scan_ts_type_rhs(clean, after_name + 1, n)
-                    _record_symbol(
-                        symbols,
+                after_name = _skip_ws(clean, m_tname.end(), limit)
+                if after_name < limit and clean[after_name] == "<":
+                    after_name = _skip_ws(clean, _skip_angles(clean, after_name, limit), limit)
+                if (
+                    after_name < limit
+                    and clean[after_name] == "="
+                    and clean[after_name : after_name + 2] != "=>"
+                ):
+                    end_offset, pos = _scan_ts_type_rhs(clean, after_name + 1, limit)
+                    _record_scoped(
                         m_tname.group(0),
                         (lines.line_at(decl_start), lines.line_at(end_offset)),
                     )
@@ -1496,63 +1595,64 @@ def _index_ts_js(source: str) -> SymbolIndex:
             continue
 
         if kw in ("const", "let", "var"):
-            pos = _skip_ws(clean, p, n)
+            pos = _skip_ws(clean, p, limit)
             item_start = decl_start
-            while pos < n:
-                pos = _skip_ws(clean, pos, n)
-                if pos >= n:
+            while pos < limit:
+                pos = _skip_ws(clean, pos, limit)
+                if pos >= limit:
                     break
                 if clean[pos] in ("{", "["):
                     close_ch = "}" if clean[pos] == "{" else "]"
-                    pos = _skip_ws(clean, _skip_balanced(clean, pos, clean[pos], close_ch, n), n)
-                    if pos < n and clean[pos] == ":":
+                    pos = _skip_ws(
+                        clean, _skip_balanced(clean, pos, clean[pos], close_ch, limit), limit
+                    )
+                    if pos < limit and clean[pos] == ":":
                         pos = _skip_ws(
                             clean,
                             _skip_ts_type_annotation(
-                                clean, pos + 1, n, allow_top_level_fat_arrow=True
+                                clean, pos + 1, limit, allow_top_level_fat_arrow=True
                             ),
-                            n,
+                            limit,
                         )
-                    if pos < n and clean[pos] == "=":
-                        _, pos = _scan_ts_initializer(clean, pos + 1, n)
+                    if pos < limit and clean[pos] == "=":
+                        _, pos = _scan_ts_initializer(clean, pos + 1, limit)
                 else:
                     m_vname = JS_IDENT_RE.match(clean, pos)
                     if not m_vname:
                         break
                     vname = m_vname.group(0)
                     end_offset = m_vname.end() - 1
-                    pos = _skip_ws(clean, m_vname.end(), n)
-                    if pos < n and clean[pos] == "!":
+                    pos = _skip_ws(clean, m_vname.end(), limit)
+                    if pos < limit and clean[pos] == "!":
                         end_offset = pos
-                        pos = _skip_ws(clean, pos + 1, n)
-                    if pos < n and clean[pos] == ":":
+                        pos = _skip_ws(clean, pos + 1, limit)
+                    if pos < limit and clean[pos] == ":":
                         after_type = _skip_ts_type_annotation(
-                            clean, pos + 1, n, allow_top_level_fat_arrow=True
+                            clean, pos + 1, limit, allow_top_level_fat_arrow=True
                         )
                         end_offset = max(end_offset, after_type - 1)
-                        pos = _skip_ws(clean, after_type, n)
+                        pos = _skip_ws(clean, after_type, limit)
                     is_fn = False
-                    if pos < n and clean[pos] == "=":
+                    if pos < limit and clean[pos] == "=":
                         rhs_pos = pos + 1
-                        is_fn = _is_ts_func_initializer(clean, rhs_pos, n)
-                        end_offset, pos = _scan_ts_initializer(clean, rhs_pos, n)
-                    if pos < n and clean[pos] == ";":
+                        is_fn = _is_ts_func_initializer(clean, rhs_pos, limit)
+                        end_offset, pos = _scan_ts_initializer(clean, rhs_pos, limit)
+                    if pos < limit and clean[pos] == ";":
                         end_offset = pos
                     if (
                         UPPER_CONST_RE.match(vname)
                         or PASCAL_IDENT_RE.match(vname)
                         or is_fn
                     ):
-                        _record_symbol(
-                            symbols,
+                        _record_scoped(
                             vname,
                             (lines.line_at(item_start), lines.line_at(end_offset)),
                         )
-                if pos < n and clean[pos] == ",":
-                    pos = _skip_ws(clean, pos + 1, n)
+                if pos < limit and clean[pos] == ",":
+                    pos = _skip_ws(clean, pos + 1, limit)
                     item_start = pos
                     continue
-                if pos < n and clean[pos] == ";":
+                if pos < limit and clean[pos] == ";":
                     pos += 1
                 break
             decor_start = None
@@ -1561,6 +1661,12 @@ def _index_ts_js(source: str) -> SymbolIndex:
         pos = max(p, pos + 1)
         decor_start = None
 
+
+def _index_ts_js(source: str) -> SymbolIndex:
+    clean = _sanitize_js_ts(source)
+    lines = _LineTable(clean)
+    symbols: dict[str, list[tuple[int, int]]] = {}
+    _scan_ts_scope(clean, 0, len(clean), None, lines, symbols)
     return SymbolIndex(symbols=symbols, parse_error=None)
 
 
@@ -1781,7 +1887,7 @@ def _index_go(source: str) -> SymbolIndex:
                 pos = _parse_go_type_spec(clean, pos, n, kw_start, lines, symbols)
             continue
 
-        if kw == "const":
+        if kw in ("const", "var"):
             pos = _skip_ws_no_nl(clean, pos, n)
             if pos < n and clean[pos] == "(":
                 grp_end = _skip_balanced(clean, pos, "(", ")", n)
@@ -2320,7 +2426,7 @@ def _scan_java_scope(
             if pos < limit and clean[pos] == "<":
                 pos = _skip_ws(clean, _skip_angles(clean, pos, limit), limit)
 
-            # Constructor check: `<EnclosingType>(...)`
+            # Constructor check: `<EnclosingType>(...)` or compact record `<EnclosingType> { ... }`
             m_ctor = JS_IDENT_RE.match(clean, pos)
             if m_ctor and m_ctor.group(0) == enclosing_type:
                 after_ctor = _skip_ws(clean, m_ctor.end(), limit)
@@ -2329,9 +2435,25 @@ def _scan_java_scope(
                     while pos < limit and clean[pos] not in ("{", ";"):
                         pos += 1
                     if pos < limit and clean[pos] == "{":
-                        pos = _skip_balanced(clean, pos, "{", "}", limit)
+                        body_end = _skip_balanced(clean, pos, "{", "}", limit)
+                        end_offset = body_end - 1
+                        pos = body_end
                     elif pos < limit and clean[pos] == ";":
+                        end_offset = pos
                         pos += 1
+                    else:
+                        end_offset = max(decl_start, pos - 1)
+                    span = (lines.line_at(decl_start), lines.line_at(end_offset))
+                    _record_symbol(symbols, enclosing_type, span)
+                    _record_symbol(symbols, f"{enclosing_type}.{enclosing_type}", span)
+                    annot_start = None
+                    continue
+                if after_ctor < limit and clean[after_ctor] == "{":
+                    body_end = _skip_balanced(clean, after_ctor, "{", "}", limit)
+                    span = (lines.line_at(decl_start), lines.line_at(body_end - 1))
+                    _record_symbol(symbols, enclosing_type, span)
+                    _record_symbol(symbols, f"{enclosing_type}.{enclosing_type}", span)
+                    pos = body_end
                     annot_start = None
                     continue
 

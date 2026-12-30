@@ -535,18 +535,25 @@ def scan_repository(repo_root: Path, *, max_files: int = 40) -> dict[str, Any]:
 
     entrypoints: list[dict[str, Any]] = []
     for score, rel_path, category in ranked_for_entrypoints[: max(capped_max, 20)]:
+        full_path = root / rel_path
         _, line_count, lang_label = file_meta[rel_path]
         raw_syms = symbol_map.get(rel_path, [])
-        entrypoints.append(
-            {
-                "path": rel_path,
-                "category": category,
-                "language": lang_label,
-                "score": score,
-                "lines": line_count,
-                "symbols": _dedupe_display_symbols(raw_syms),
-            }
+        parse_error = (
+            load_file_symbols(full_path, sym_cache).parse_error
+            if supports_symbol_indexing(full_path)
+            else None
         )
+        ep_entry: dict[str, Any] = {
+            "path": rel_path,
+            "category": category,
+            "language": lang_label,
+            "score": score,
+            "lines": line_count,
+            "symbols": _dedupe_display_symbols(raw_syms),
+        }
+        if parse_error is not None:
+            ep_entry["parse_error"] = parse_error
+        entrypoints.append(ep_entry)
 
     return {
         "repo_name": root.name or "repository",
@@ -734,7 +741,11 @@ def _render_initial_architecture_md(report: dict[str, Any], *, today: str) -> st
     top_dirs: Sequence[dict[str, Any]] = [
         d for d in (report.get("top_directories") or []) if d.get("path") != "docs"
     ]
-    entrypoints: Sequence[dict[str, Any]] = report.get("entrypoints") or []
+    entrypoints: Sequence[dict[str, Any]] = [
+        ep
+        for ep in (report.get("entrypoints") or [])
+        if ep.get("parse_error") is None
+    ]
 
     mermaid_lines = [
         "```mermaid",
@@ -825,16 +836,18 @@ def init_code_wiki(repo_root: Path, *, force: bool = False) -> list[Path]:
             f"Refusing to overwrite existing Code Wiki file(s) without --force: {', '.join(existing)}"
         )
 
+    report = scan_repository(root)
+    existing_doc_set = set(report.get("existing_docs") or [])
     readme_candidates = sorted(
         (
             p
             for p in root.glob("README*.md")
-            if p.is_file() and _is_inside_repo(root, p)
+            if p.is_file()
+            and _is_inside_repo(root, p)
+            and p.name in existing_doc_set
         ),
         key=lambda p: p.name,
     )
-
-    report = scan_repository(root)
     today = datetime.date.today().isoformat()
 
     arch_file.parent.mkdir(parents=True, exist_ok=True)

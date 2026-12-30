@@ -661,3 +661,172 @@ def test_normalize_repo_url_strips_embedded_credentials_and_converts_ssh(
 
     payload = json.loads(_extract_portal_json_raw(exported_text))
     assert payload["repo_url"] == "https://github.com/acme/app"
+
+
+def test_impact_detects_deleted_and_renamed_referenced_sources(
+    tmp_path: Path,
+) -> None:
+    wp = _load_wiki_portal()
+
+    repo = tmp_path / "rename_delete_repo"
+    (repo / "docs" / "flows" / "codemaps").mkdir(parents=True)
+    (repo / "src" / "orders").mkdir(parents=True)
+    (repo / "src" / "api").mkdir(parents=True)
+
+    (repo / ".code-wiki.json").write_text(
+        json.dumps(
+            {
+                "core_pages": ["docs/architecture.md"],
+                "support_files": ["docs/flows/codemaps/*.json"],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    (repo / "src" / "orders" / "service.py").write_text(
+        "class OrderService:\n"
+        "    def create_order(self) -> bool:\n"
+        "        return True\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "api" / "router.ts").write_text(
+        "export function routeOrder(id: string): boolean {\n"
+        "  return Boolean(id);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "docs" / "architecture.md").write_text(
+        "# Architecture\n\n"
+        "> **Code Wiki Baseline**: Verified against commit `1234abc` (Updated: `2026-12-30`).\n\n"
+        "```mermaid\nflowchart LR\n  API --> Orders\n```\n\n"
+        "## Order Pipeline\n\n"
+        '- Service: [service.py](../src/orders/service.py#L1-L3 "symbol:OrderService.create_order")\n'
+        "- Router: [`routeOrder`](../src/api/router.ts#L1-L3)\n"
+        "- Blocked scheme ignored: [xss](&#106;avascript&#58;alert(1))\n",
+        encoding="utf-8",
+    )
+    (repo / "docs" / "flows" / "codemaps" / "01-orders.json").write_text(
+        json.dumps(
+            {
+                "title": "Order Trace",
+                "traces": [
+                    {
+                        "id": 1,
+                        "title": "Route to Service",
+                        "locations": [
+                            {
+                                "id": "1a",
+                                "path": "src/api/router.ts",
+                                "lineNumber": 1,
+                                "symbol": "routeOrder",
+                            },
+                            {
+                                "id": "1b",
+                                "path": "src/orders/service.py",
+                                "lineNumber": 2,
+                                "symbol": "OrderService.create_order",
+                            },
+                        ],
+                    }
+                ],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    _init_git_repo(repo)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "c1: baseline")
+    c1 = _git(repo, "rev-parse", "HEAD")
+
+    # 1. Pure R100 file rename: `git mv src/api/router.ts src/api/v2_router.ts`
+    _git(repo, "mv", "src/api/router.ts", "src/api/v2_router.ts")
+    _git(repo, "commit", "-m", "c2: pure rename router.ts -> v2_router.ts")
+    c2 = _git(repo, "rev-parse", "HEAD")
+
+    ren_out = io.StringIO()
+    with contextlib.redirect_stdout(ren_out):
+        rc_ren = wp.run_impact_cli(
+            ["--root", str(repo), "--git-range", f"{c1}..{c2}", "--format", "json"]
+        )
+    assert rc_ren == 0
+    ren_payload = json.loads(ren_out.getvalue())
+    assert "src/api/router.ts" in ren_payload["changed_files"]
+    assert "src/api/v2_router.ts" in ren_payload["changed_files"]
+    assert {item["doc_path"] for item in ren_payload["impacts"]} == {
+        "docs/architecture.md",
+        "docs/flows/codemaps/01-orders.json",
+    }
+
+    # 2. Referenced file deletion: `git rm src/orders/service.py`
+    _git(repo, "rm", "src/orders/service.py")
+    _git(repo, "commit", "-m", "c3: delete service.py")
+    c3 = _git(repo, "rev-parse", "HEAD")
+
+    del_out = io.StringIO()
+    with contextlib.redirect_stdout(del_out):
+        rc_del = wp.run_impact_cli(
+            ["--root", str(repo), "--git-range", f"{c2}..{c3}", "--format", "json"]
+        )
+    assert rc_del == 0
+    del_payload = json.loads(del_out.getvalue())
+    assert {item["doc_path"] for item in del_payload["impacts"]} == {
+        "docs/architecture.md",
+        "docs/flows/codemaps/01-orders.json",
+    }
+    arch_del_impact = next(
+        item
+        for item in del_payload["impacts"]
+        if item["doc_path"] == "docs/architecture.md"
+    )
+    assert arch_del_impact["symbols"] == ["OrderService.create_order"]
+
+    # Entity-obfuscated dangerous link must not leak into xref.by_source as a missing file
+    xref_after_del = wp.build_wiki_xref(repo)
+    assert not any("&" in k for k in xref_after_del.by_source)
+
+
+def test_impact_blocks_leading_hyphen_git_diff_option_injection(
+    tmp_path: Path,
+) -> None:
+    wp = _load_wiki_portal()
+
+    repo = tmp_path / "hyphen_guard_repo"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "main.py").write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
+    (repo / "docs" / "architecture.md").write_text(
+        "# Architecture\n\n"
+        "> **Code Wiki Baseline**: Verified against commit `1234abc` (Updated: `2026-12-30`).\n\n"
+        "```mermaid\nflowchart LR\n  A --> B\n```\n\n"
+        "- Entry: [`run`](../src/main.py#L1-L2)\n",
+        encoding="utf-8",
+    )
+
+    _init_git_repo(repo)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "c1: initial")
+    (repo / "src" / "main.py").write_text("def run() -> int:\n    return 2\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "c2: update main")
+
+    pwn_base = tmp_path / "injected_diff_out"
+    injected_specs = [
+        f"--output={pwn_base}_single",
+        f"--output={pwn_base}_range..HEAD",
+        f"HEAD..--output={pwn_base}_head",
+    ]
+    for spec in injected_specs:
+        inj_out, inj_err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(inj_out), contextlib.redirect_stderr(inj_err):
+            rc_inj = wp.run_impact_cli(
+                ["--root", str(repo), f"--git-range={spec}", "--format", "json"]
+            )
+        assert rc_inj == 0
+        assert "degenerate or unreachable" in inj_err.getvalue()
+
+    leaked_files = list(tmp_path.glob("injected_diff_out*"))
+    assert leaked_files == [], f"git diff option injection wrote files: {leaked_files}"
+
+
