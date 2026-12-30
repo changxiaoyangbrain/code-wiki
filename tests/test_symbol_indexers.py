@@ -165,6 +165,44 @@ def test_typescript_tsx_symbols_and_object_return_types(tmp_path: Path) -> None:
     assert sf_idx.symbols["loadOrderById"] == [(16, 18)]
     assert sf_idx.symbols["afterTypedArrow"] == [(19, 21)]
 
+    generic_sf_file = tmp_path / "generic_semifree.ts"
+    generic_sf_file.write_text(
+        "export const identity: <T>(x: T) => T = (x) => x\n"
+        "\n"
+        "export class ApiClient {\n"
+        "  request: <T>(url: string) => Promise<T> = async (url) => {\n"
+        "    return fetch(url) as unknown as T\n"
+        "  }\n"
+        "  code: string\n"
+        "  is(role: string): boolean {\n"
+        "    return this.code === role\n"
+        "  }\n"
+        "  tag: string\n"
+        "  extends(base: string): boolean {\n"
+        "    return this.tag.startsWith(base)\n"
+        "  }\n"
+        "}\n"
+        "\n"
+        "export function createLoader(): <T>(id: string) => Promise<T> {\n"
+        "  return async <T>(id: string) => {\n"
+        "    return id as unknown as T\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    gsf_idx = si.load_file_symbols(generic_sf_file, {})
+    assert gsf_idx.symbols.get("identity") == [(1, 1)]
+    assert gsf_idx.symbols.get("ApiClient") == [(3, 15)]
+    assert gsf_idx.symbols.get("request") == [(4, 6)]
+    assert gsf_idx.symbols.get("ApiClient.request") == [(4, 6)]
+    assert "Promise" not in gsf_idx.symbols
+    assert "ApiClient.Promise" not in gsf_idx.symbols
+    assert gsf_idx.symbols.get("is") == [(8, 10)]
+    assert gsf_idx.symbols.get("ApiClient.is") == [(8, 10)]
+    assert gsf_idx.symbols.get("extends") == [(12, 14)]
+    assert gsf_idx.symbols.get("ApiClient.extends") == [(12, 14)]
+    assert gsf_idx.symbols.get("createLoader") == [(17, 21)]
+
 
 def test_tsx_jsx_apostrophes_and_unclosed_quotes_preserve_subsequent_symbols(
     tmp_path: Path,
@@ -183,7 +221,11 @@ def test_tsx_jsx_apostrophes_and_unclosed_quotes_preserve_subsequent_symbols(
         "\n"
         "export class OrderView {\n"
         "  renderCopy(user: string) {\n"
-        "    return <span>{user}'s order isn't ready</span>;\n"
+        "    return <span>{user}'s order & <b>Bob</b>'s badge isn't ready</span>;\n"
+        "  }\n"
+        "\n"
+        "  renderQuoted() {\n"
+        "    return <div>'hi!'</div>; // don't use {\n"
         "  }\n"
         "\n"
         "  nextMethod() {\n"
@@ -193,6 +235,8 @@ def test_tsx_jsx_apostrophes_and_unclosed_quotes_preserve_subsequent_symbols(
         "  }\n"
         "}\n"
         "\n"
+        "export const isAfterBrace = (c: string) => c>'{';\n"
+        "export const BRACE = <string>'{';\n"
         "export function Msg() { return <p>Don't</p>; }\n"
         "export const AfterMsg = () => <div>OK</div>;\n",
         encoding="utf-8",
@@ -202,11 +246,14 @@ def test_tsx_jsx_apostrophes_and_unclosed_quotes_preserve_subsequent_symbols(
     assert idx.parse_error is None
     assert idx.symbols["EmptyState"] == [(1, 3)]
     assert idx.symbols["formatStatus"] == [(5, 7)]
-    assert idx.symbols["OrderView"] == [(9, 19)]
+    assert idx.symbols["OrderView"] == [(9, 23)]
     assert idx.symbols["OrderView.renderCopy"] == [(10, 12)]
-    assert idx.symbols["OrderView.nextMethod"] == [(14, 18)]
-    assert idx.symbols["Msg"] == [(21, 21)]
-    assert idx.symbols["AfterMsg"] == [(22, 22)]
+    assert idx.symbols["OrderView.renderQuoted"] == [(14, 16)]
+    assert idx.symbols["OrderView.nextMethod"] == [(18, 22)]
+    assert idx.symbols["isAfterBrace"] == [(25, 25)]
+    assert idx.symbols["BRACE"] == [(26, 26)]
+    assert idx.symbols["Msg"] == [(27, 27)]
+    assert idx.symbols["AfterMsg"] == [(28, 28)]
 
 
 def test_go_functions_pointer_receivers_types_and_consts(tmp_path: Path) -> None:

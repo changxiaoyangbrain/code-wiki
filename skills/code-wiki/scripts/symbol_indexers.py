@@ -287,6 +287,11 @@ def _try_scan_single_line_quote(
     return None
 
 
+_JSX_APOSTROPHE_SUFFIX_RE = re.compile(
+    r"'(?:s|t|d|m|ll|re|ve)\b(?!')", re.IGNORECASE
+)
+
+
 def _can_start_js_quote(
     source: str, pos: int, quote: str, prev_token: str | None
 ) -> bool:
@@ -295,10 +300,11 @@ def _can_start_js_quote(
         prev_ch = source[pos - 1]
         if prev_ch.isalnum() or prev_ch in ("_", "$"):
             return prev_token in _JS_REGEX_PRECEDING_KEYWORDS
-        if prev_ch in ("}", ")", "]"):
-            return False
-        if prev_ch == ">" and source[max(0, pos - 2) : pos] != "=>":
-            return False
+        if prev_ch in ("}", ")", "]") or (
+            prev_ch == ">" and source[max(0, pos - 2) : pos] != "=>"
+        ):
+            if _JSX_APOSTROPHE_SUFFIX_RE.match(source, pos):
+                return False
     return True
 
 
@@ -778,6 +784,34 @@ def _skip_angles(clean: str, pos: int, limit: int | None = None) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _is_ts_infix_type_keyword(
+    clean: str, kw_end: int, word: str, limit: int, *, saw_nl: bool
+) -> bool:
+    """Return True only when `is` or `extends` continues a TS type (not a `semi: false` method)."""
+    if saw_nl:
+        return False
+    after_kw = _skip_ws_no_nl(clean, kw_end, limit)
+    if after_kw >= limit or clean[after_kw] in ("\n", "\r", ";", "=", ":"):
+        return False
+    if clean[after_kw] == "<":
+        p_after_ang = _skip_ws_no_nl(clean, _skip_angles(clean, after_kw, limit), limit)
+        if p_after_ang < limit and clean[p_after_ang] == "(":
+            p_after_par = _skip_ws_no_nl(
+                clean, _skip_balanced(clean, p_after_ang, "(", ")", limit), limit
+            )
+            return clean[p_after_par : p_after_par + 2] == "=>"
+        return False
+    if clean[after_kw] == "(":
+        end_par = _skip_balanced(clean, after_kw, "(", ")", limit)
+        p_after_par = _skip_ws_no_nl(clean, end_par, limit)
+        if clean[p_after_par : p_after_par + 2] == "=>":
+            return True
+        if after_kw == kw_end:
+            return False
+        return word == "is" and ":" not in clean[after_kw + 1 : max(after_kw + 1, end_par - 1)]
+    return True
+
+
 def _skip_ts_type_annotation(
     clean: str,
     pos: int,
@@ -833,7 +867,6 @@ def _skip_ts_type_annotation(
                 return last_end
             pos = _skip_angles(clean, pos, limit)
             last_end = pos
-            expect_type = False
             continue
         if ch in "|&?:":
             pos += 1
@@ -857,7 +890,9 @@ def _skip_ts_type_annotation(
         if m_ident:
             word = m_ident.group(0)
             if not expect_type:
-                if word in ("extends", "is"):
+                if word in ("extends", "is") and _is_ts_infix_type_keyword(
+                    clean, m_ident.end(), word, limit, saw_nl=saw_nl
+                ):
                     pos = m_ident.end()
                     last_end = pos
                     expect_type = True
@@ -924,7 +959,6 @@ def _scan_ts_type_rhs(clean: str, pos: int, limit: int) -> tuple[int, int]:
             end_a = _skip_angles(clean, pos, limit)
             last_end = end_a - 1
             pos = end_a
-            expect_atom = False
             continue
         if clean[pos : pos + 2] == "=>":
             last_end = pos + 1
