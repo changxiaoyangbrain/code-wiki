@@ -605,10 +605,35 @@ def test_audit_hardening_edge_cases(tmp_path: Path) -> None:
 
 
 def test_repository_dogfoods_its_own_living_code_wiki() -> None:
+    import re as _re
+
     module = _load_module()
-    assert (REPO_ROOT / ".code-wiki.json").is_file()
+    cfg_path = REPO_ROOT / ".code-wiki.json"
+    readme_en_path = REPO_ROOT / "README.md"
+    readme_zh_path = REPO_ROOT / "README.zh-CN.md"
+    assert cfg_path.is_file()
     assert (REPO_ROOT / "docs" / "architecture.md").is_file()
-    assert (REPO_ROOT / "README.md").is_file()
+    assert readme_en_path.is_file()
+    assert readme_zh_path.is_file(), "Missing Simplified Chinese README.zh-CN.md"
+
+    cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    support_files = set(cfg_data.get("support_files") or [])
+    assert {"README.md", "README.zh-CN.md"} <= support_files
+
+    en_text = readme_en_path.read_text(encoding="utf-8")
+    zh_text = readme_zh_path.read_text(encoding="utf-8")
+
+    assert "[简体中文](./README.zh-CN.md)" in en_text
+    en_without_switcher = en_text.replace("[简体中文](./README.zh-CN.md)", "")
+    cjk_match = _re.search(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]", en_without_switcher)
+    assert cjk_match is None, (
+        f"README.md must be pure English (unexpected CJK char {cjk_match.group(0)!r})"
+    )
+
+    assert "[English](./README.md)" in zh_text
+    for required_zh_heading in ("核心特性", "快速安装", "GitHub Action", ".code-wiki.json"):
+        assert required_zh_heading in zh_text, f"Missing {required_zh_heading!r} in README.zh-CN.md"
+
     assert module.verify_paths(REPO_ROOT, skip_git_check=True) == []
 
 
