@@ -35,6 +35,7 @@ dependencies = []
 
 [project.urls]
 Homepage = "https://github.com/changxiaoyangbrain/code-wiki"
+Documentation = "https://changxiaoyangbrain.github.io/code-wiki/"
 Repository = "https://github.com/changxiaoyangbrain/code-wiki"
 Issues = "https://github.com/changxiaoyangbrain/code-wiki/issues"
 

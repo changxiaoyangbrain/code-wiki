@@ -4,7 +4,8 @@
   ],
   "support_files": [
     "README.md",
-    "README.zh-CN.md"
+    "README.zh-CN.md",
+    "docs/codemaps/*.json"
   ],
   "forbidden_patterns": []
 }

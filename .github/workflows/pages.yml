@@ -1,0 +1,56 @@
+name: Publish Code Wiki Portal
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "code-wiki-pages"
+  cancel-in-progress: false
+
+jobs:
+  build-wiki:
+    name: Verify & Export Interactive Code Wiki Portal
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate living docs and export live demo HTML portal
+        uses: ./
+        with:
+          fail-on-drift: "true"
+          check-sync: "true"
+          export-html: "${{ runner.temp }}/wiki-site/index.html"
+          embed-source: "true"
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Code Wiki Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "${{ runner.temp }}/wiki-site"
+
+  deploy-wiki:
+    name: Deploy to GitHub Pages
+    needs: build-wiki
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@v4

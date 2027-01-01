@@ -1,0 +1,97 @@
+{
+  "title": "Code Wiki Unified CLI & Portal Execution Traces",
+  "description": "End-to-end symbol-locked execution traces across Code Wiki's zero-dependency multi-language validator, anchor auto-sync engine, and interactive HTML portal exporter.",
+  "traces": [
+    {
+      "id": "trace-1-verify",
+      "title": "1. Multi-Language Living-Docs & Mermaid Verification (code-wiki verify)",
+      "description": "Dispatches the verify subcommand, loads .code-wiki.json, lints Mermaid diagrams, and validates 10-extension #L symbol spans and commit baselines.",
+      "locations": [
+        {
+          "id": "1a",
+          "path": "skills/code-wiki/scripts/code_wiki.py",
+          "lineNumber": 70,
+          "symbol": "main",
+          "description": "Unified 6-subcommand CLI entrypoint routing to verify, scan, init, sync, impact, or export."
+        },
+        {
+          "id": "1b",
+          "path": "skills/code-wiki/scripts/verify_code_wiki_links.py",
+          "lineNumber": 180,
+          "symbol": "load_wiki_config",
+          "description": "Loads .code-wiki.json or auto-discovers conventional living-doc and Codemap paths."
+        },
+        {
+          "id": "1c",
+          "path": "skills/code-wiki/scripts/verify_code_wiki_links.py",
+          "lineNumber": 1427,
+          "symbol": "verify_paths_detailed",
+          "description": "Orchestrates link resolution, #L bounds, symbol-anchor checks, Mermaid syntax linting, and Git baseline drift detection."
+        },
+        {
+          "id": "1d",
+          "path": "skills/code-wiki/scripts/symbol_indexers.py",
+          "lineNumber": 2710,
+          "symbol": "load_file_symbols",
+          "description": "Indexes declaration spans across Python, TypeScript/JavaScript, Go, Rust, and Java with zero runtime dependencies."
+        },
+        {
+          "id": "1e",
+          "path": "skills/code-wiki/scripts/mermaid_linter.py",
+          "lineNumber": 1010,
+          "symbol": "lint_mermaid_lines",
+          "description": "Statically validates Mermaid diagram headers, balanced subgraphs/blocks, and quoted special characters in node labels."
+        }
+      ]
+    },
+    {
+      "id": "trace-2-sync",
+      "title": "2. Automatic #L Anchor & Codemap Recalibration (code-wiki sync)",
+      "description": "Detects shifted declaration spans across Markdown #L links and Codemap JSON lineNumbers and recalibrates them in place without altering commit baseline SHAs.",
+      "locations": [
+        {
+          "id": "2a",
+          "path": "skills/code-wiki/scripts/anchor_sync.py",
+          "lineNumber": 1159,
+          "symbol": "run_sync_cli",
+          "description": "Parses sync flags (--write, --check, --format json) and enforces exit-code gates for CI."
+        },
+        {
+          "id": "2b",
+          "path": "skills/code-wiki/scripts/anchor_sync.py",
+          "lineNumber": 941,
+          "symbol": "sync_anchors",
+          "description": "Computes deterministic #L span and Codemap lineNumber updates with containment guards."
+        }
+      ]
+    },
+    {
+      "id": "trace-3-portal",
+      "title": "3. Reverse Impact Analysis & Zero-XSS HTML Portal Export (code-wiki impact / export)",
+      "description": "Builds the bidirectional doc-to-source cross-reference graph, computes PR reverse impact tables, and exports the single-file 3-column HTML portal.",
+      "locations": [
+        {
+          "id": "3a",
+          "path": "skills/code-wiki/scripts/wiki_portal.py",
+          "lineNumber": 245,
+          "symbol": "build_wiki_xref",
+          "description": "Builds bidirectional Living-Doc <-> Source cross-references across Markdown links and Codemap locations."
+        },
+        {
+          "id": "3b",
+          "path": "skills/code-wiki/scripts/wiki_portal.py",
+          "lineNumber": 485,
+          "symbol": "analyze_impact",
+          "description": "Maps changed working-tree files or PR Git diffs back to impacted documentation sections and symbols."
+        },
+        {
+          "id": "3c",
+          "path": "skills/code-wiki/scripts/wiki_portal.py",
+          "lineNumber": 2783,
+          "symbol": "export_html_portal",
+          "description": "Renders the self-contained zero-XSS 3-column HTML reader with Mermaid zoom/pan and optional inline #L code previews."
+        }
+      ]
+    }
+  ]
+}
