@@ -379,7 +379,7 @@ def _sync_markdown_file(
             if not sep:
                 continue
             decoded_target = unquote(target_part)
-            if not decoded_target or Path(decoded_target).is_absolute():
+            if not decoded_target:
                 continue
 
             anchor_decoded = unquote(anchor).strip()
@@ -395,13 +395,60 @@ def _sync_markdown_file(
             if old_start < 1 or old_end < old_start:
                 continue
 
+            explicit_syms = _parse_explicit_symbols(spec.title)
+            is_symbol_candidate = (
+                explicit_syms is not None
+            ) or supports_symbol_indexing(Path(decoded_target))
+
+            if Path(decoded_target).is_absolute():
+                if is_symbol_candidate:
+                    skips.append(
+                        AnchorSkip(
+                            doc_path=rel,
+                            line=lineno,
+                            target_path=decoded_target,
+                            old_anchor=anchor_decoded,
+                            reason="outside-repo",
+                            detail=(
+                                f"Target path escapes repository root "
+                                f"(absolute path): {decoded_target}"
+                            ),
+                        )
+                    )
+                continue
+
             resolved = (file_path.parent / decoded_target).resolve()
-            if not _is_inside_repo(repo_root, resolved) or not resolved.is_file():
+            if not _is_inside_repo(repo_root, resolved):
+                if is_symbol_candidate:
+                    skips.append(
+                        AnchorSkip(
+                            doc_path=rel,
+                            line=lineno,
+                            target_path=decoded_target,
+                            old_anchor=anchor_decoded,
+                            reason="outside-repo",
+                            detail=f"Target path escapes repository root: {decoded_target}",
+                        )
+                    )
+                continue
+
+            target_rel = _display_path(repo_root, resolved)
+            if not resolved.is_file():
+                if is_symbol_candidate:
+                    skips.append(
+                        AnchorSkip(
+                            doc_path=rel,
+                            line=lineno,
+                            target_path=target_rel,
+                            old_anchor=anchor_decoded,
+                            reason="missing-target",
+                            detail=f"Target file does not exist: {target_rel}",
+                        )
+                    )
                 continue
             if not supports_symbol_indexing(resolved):
                 continue
 
-            target_rel = _display_path(repo_root, resolved)
             sym_index = load_file_symbols(resolved, sym_cache)
             if sym_index.parse_error is not None:
                 skips.append(
@@ -419,7 +466,6 @@ def _sync_markdown_file(
             total_lines = _count_lines(resolved, line_cache)
 
             # Mode 1: Explicit "symbol:..." / "symbols:..." title
-            explicit_syms = _parse_explicit_symbols(spec.title)
             if explicit_syms is not None:
                 if not explicit_syms:
                     skips.append(
@@ -629,7 +675,7 @@ def _sync_markdown_file(
             max_e = max(sym_index.symbols[m][0][1] for m in matched)
             matched_set = set(matched)
             overlaps_other = (1 <= old_start <= old_end <= total_lines) and any(
-                _spans_overlap((old_start, old_end), sp)
+                sp == (old_start, old_end) and not (sp[0] <= min_s and max_e <= sp[1])
                 for sym_name, sp_list in sym_index.symbols.items()
                 if sym_name not in matched_set
                 for sp in sp_list
@@ -640,6 +686,14 @@ def _sync_markdown_file(
             else:
                 new_start = min_s
                 new_end = max_e
+
+            eff_list = line_effective_spans.setdefault(resolved, [])
+            for idx_sp, sp in enumerate(eff_list):
+                if sp == (old_start, old_end):
+                    eff_list[idx_sp] = (new_start, new_end)
+                    break
+            else:
+                eff_list.append((new_start, new_end))
 
             if (old_start, old_end) != (new_start, new_end):
                 new_anchor = _format_anchor(new_start, new_end)
@@ -748,21 +802,70 @@ def _sync_codemap_file(
                 raw_lines, sym_name, line_cursor
             )
 
+            line_num = loc.get("lineNumber")
+            old_anchor_str = f"L{line_num}" if line_num is not None else ""
+
             loc_path = loc.get("path")
             if not isinstance(loc_path, str) or not loc_path.strip():
+                skips.append(
+                    AnchorSkip(
+                        doc_path=rel,
+                        line=loc_line,
+                        target_path=str(loc_path or ""),
+                        old_anchor=old_anchor_str,
+                        reason="outside-repo",
+                        detail=(
+                            f"Codemap location missing valid repo-relative path "
+                            f"for symbol {sym_name!r}"
+                        ),
+                    )
+                )
                 continue
             if Path(loc_path).is_absolute():
+                skips.append(
+                    AnchorSkip(
+                        doc_path=rel,
+                        line=loc_line,
+                        target_path=loc_path,
+                        old_anchor=old_anchor_str,
+                        reason="outside-repo",
+                        detail=(
+                            f"Codemap location path escapes repository root "
+                            f"(absolute path): {loc_path}"
+                        ),
+                    )
+                )
                 continue
 
             resolved = (repo_root / loc_path).resolve()
-            if not _is_inside_repo(repo_root, resolved) or not resolved.is_file():
-                continue
-            if not supports_symbol_indexing(resolved):
+            if not _is_inside_repo(repo_root, resolved):
+                skips.append(
+                    AnchorSkip(
+                        doc_path=rel,
+                        line=loc_line,
+                        target_path=loc_path,
+                        old_anchor=old_anchor_str,
+                        reason="outside-repo",
+                        detail=f"Codemap location path escapes repository root: {loc_path}",
+                    )
+                )
                 continue
 
             target_rel = _display_path(repo_root, resolved)
-            line_num = loc.get("lineNumber")
-            old_anchor_str = f"L{line_num}"
+            if not resolved.is_file():
+                skips.append(
+                    AnchorSkip(
+                        doc_path=rel,
+                        line=loc_line,
+                        target_path=target_rel,
+                        old_anchor=old_anchor_str,
+                        reason="missing-target",
+                        detail=f"Codemap target file does not exist: {target_rel}",
+                    )
+                )
+                continue
+            if not supports_symbol_indexing(resolved):
+                continue
 
             sym_index = load_file_symbols(resolved, sym_cache)
             if sym_index.parse_error is not None:
@@ -866,6 +969,9 @@ def sync_anchors(
     for raw_target in raw_targets:
         candidate = raw_target if raw_target.is_absolute() else (root / raw_target)
         rel = _display_path(root, candidate)
+        resolved = candidate.resolve()
+        if not _is_inside_repo(root, resolved):
+            raise ValueError(f"Managed file escapes repository root: {rel}")
         if not candidate.is_file():
             raise ValueError(f"Managed file does not exist: {rel}")
         suffix = candidate.suffix.lower()
@@ -874,7 +980,6 @@ def sync_anchors(
                 f"Unsupported managed file suffix {suffix!r} "
                 f"(expected .md / .json / .mmd): {rel}"
             )
-        resolved = candidate.resolve()
         if resolved not in seen_resolved:
             seen_resolved.add(resolved)
             deduped_targets.append(candidate)

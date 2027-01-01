@@ -282,11 +282,12 @@ def _preprocess_mermaid_lines(
 
 
 def _split_flowchart_statements(line_text: str) -> list[str]:
-    """Split a flowchart line on top-level `;` outside quotes, shapes, and pipes."""
+    """Split a flowchart line on top-level `;` outside quotes, shapes, ribbons, and pipes."""
     stmts: list[str] = []
     start = 0
     in_double_quote = False
     in_pipe = False
+    in_ribbon = False
     paren_depth = 0
     bracket_depth = 0
     brace_depth = 0
@@ -309,7 +310,12 @@ def _split_flowchart_statements(line_text: str) -> list[str]:
             i += 1
             continue
 
-        if paren_depth == 0 and bracket_depth == 0 and brace_depth == 0:
+        if (
+            paren_depth == 0
+            and bracket_depth == 0
+            and brace_depth == 0
+            and not in_ribbon
+        ):
             if ch == "|":
                 in_pipe = not in_pipe
                 i += 1
@@ -317,6 +323,15 @@ def _split_flowchart_statements(line_text: str) -> list[str]:
             if not in_pipe and ch == ";":
                 stmts.append(line_text[start:i])
                 start = i + 1
+                i += 1
+                continue
+            if (
+                not in_pipe
+                and ch == ">"
+                and i > 0
+                and (line_text[i - 1].isalnum() or line_text[i - 1] == "_")
+            ):
+                in_ribbon = True
                 i += 1
                 continue
 
@@ -327,8 +342,11 @@ def _split_flowchart_statements(line_text: str) -> list[str]:
                 paren_depth -= 1
             elif ch == "[":
                 bracket_depth += 1
-            elif ch == "]" and bracket_depth > 0:
-                bracket_depth -= 1
+            elif ch == "]":
+                if bracket_depth > 0:
+                    bracket_depth -= 1
+                elif in_ribbon:
+                    in_ribbon = False
             elif ch == "{":
                 brace_depth += 1
             elif ch == "}" and brace_depth > 0:
@@ -532,6 +550,181 @@ def _format_unquoted_special_msg(node_id: str) -> str:
     )
 
 
+def _validate_shape_delimiter_content(
+    *,
+    stmt: str,
+    node_id: str,
+    after_id: int,
+    matched_open: str,
+    valid_closers: tuple[str, ...],
+    lineno: int,
+    line_idx: int,
+    stmt_idx: int,
+    pending_stmts: Sequence[str],
+    body_lines: Sequence[tuple[int, str]],
+    issues: list[MermaidIssue],
+) -> tuple[int, tuple[int, str] | None]:
+    """Validate `node_id` + `matched_open` ... `valid_closers` shape syntax."""
+    n = len(stmt)
+    content_start = after_id + len(matched_open)
+    inner_pos = _skip_hspace(stmt, content_start)
+
+    # Subcase A1: Double-quoted node label `id["..."]`
+    if inner_pos < n and stmt[inner_pos] == '"':
+        q_end = _find_unescaped_quote(stmt, inner_pos + 1, '"')
+        if q_end != -1:
+            after_q = _skip_hspace(stmt, q_end + 1)
+            matched_closer = _match_closer_at(stmt, after_q, valid_closers)
+            if matched_closer is not None:
+                return after_q + len(matched_closer), None
+            if after_q >= n:
+                issues.append(
+                    MermaidIssue(
+                        lineno,
+                        f"Unclosed shape delimiter {valid_closers[0]!r} on flowchart node {node_id!r}",
+                    )
+                )
+                return n, None
+            earlier_closers = [
+                (stmt.find(c, inner_pos + 1, q_end), c)
+                for c in valid_closers
+                if stmt.find(c, inner_pos + 1, q_end) != -1
+            ]
+            if earlier_closers:
+                first_c_pos, first_c = min(
+                    earlier_closers, key=lambda item: item[0]
+                )
+                issues.append(
+                    MermaidIssue(
+                        lineno,
+                        f"Unclosed quote in flowchart node {node_id!r} label",
+                    )
+                )
+                return first_c_pos + len(first_c), None
+            issues.append(
+                MermaidIssue(
+                    lineno,
+                    f"Unclosed shape delimiter {valid_closers[0]!r} on flowchart node {node_id!r}",
+                )
+            )
+            later_closers = [
+                (stmt.find(c, after_q), c)
+                for c in valid_closers
+                if stmt.find(c, after_q) != -1
+            ]
+            if later_closers:
+                lc_pos, lc = min(later_closers, key=lambda item: item[0])
+                return lc_pos + len(lc), None
+            return n, None
+
+        ml_res = (
+            _consume_multiline_double_quoted_shape(
+                body_lines, line_idx, valid_closers
+            )
+            if stmt_idx == len(pending_stmts)
+            and not any(
+                stmt.find(c, inner_pos + 1) != -1 for c in valid_closers
+            )
+            else None
+        )
+        if ml_res is not None:
+            return n, ml_res
+        issues.append(
+            MermaidIssue(
+                lineno,
+                f"Unclosed quote in flowchart node {node_id!r} label",
+            )
+        )
+        return n, None
+
+    # Subcase A2: Single-quoted node label `id['...']`
+    if inner_pos < n and stmt[inner_pos] == "'":
+        q_end = _find_unescaped_quote(stmt, inner_pos + 1, "'")
+        if q_end != -1:
+            after_q = _skip_hspace(stmt, q_end + 1)
+            matched_closer = _match_closer_at(stmt, after_q, valid_closers)
+            if matched_closer is not None:
+                inner_slice = stmt[inner_pos + 1 : q_end]
+                if any(c in _UNQUOTED_SPECIAL_CHARS for c in inner_slice):
+                    issues.append(
+                        MermaidIssue(
+                            lineno,
+                            _format_unquoted_special_msg(node_id),
+                        )
+                    )
+                return after_q + len(matched_closer), None
+        issues.append(
+            MermaidIssue(
+                lineno,
+                f"Unclosed quote in flowchart node {node_id!r} label",
+            )
+        )
+        return n, None
+
+    # Subcase B: Unquoted node label
+    k = content_start
+    inner_paren = 0
+    inner_bracket = 0
+    inner_brace = 0
+    has_special = False
+    closed_at: int | None = None
+
+    while k < n:
+        candidate_closer = _match_closer_at(stmt, k, valid_closers)
+        if candidate_closer is not None:
+            lead = candidate_closer[0]
+            blocked = (
+                (lead == ")" and inner_paren > 0)
+                or (lead in ("]", "/", "\\") and inner_bracket > 0)
+                or (lead == "}" and inner_brace > 0)
+            )
+            if not blocked:
+                closed_at = k + len(candidate_closer)
+                break
+
+        cur = stmt[k]
+        if cur == "(":
+            has_special = True
+            inner_paren += 1
+        elif cur == ")":
+            has_special = True
+            if inner_paren > 0:
+                inner_paren -= 1
+        elif cur == "[":
+            has_special = True
+            inner_bracket += 1
+        elif cur == "]":
+            has_special = True
+            if inner_bracket > 0:
+                inner_bracket -= 1
+        elif cur == "{":
+            has_special = True
+            inner_brace += 1
+        elif cur == "}":
+            has_special = True
+            if inner_brace > 0:
+                inner_brace -= 1
+        k += 1
+
+    if closed_at is None:
+        issues.append(
+            MermaidIssue(
+                lineno,
+                f"Unclosed shape delimiter {valid_closers[0]!r} on flowchart node {node_id!r}",
+            )
+        )
+        return n, None
+
+    if has_special:
+        issues.append(
+            MermaidIssue(
+                lineno,
+                _format_unquoted_special_msg(node_id),
+            )
+        )
+    return closed_at, None
+
+
 def _lint_flowchart_body(
     body_lines: Sequence[tuple[int, str]], issues: list[MermaidIssue]
 ) -> None:
@@ -574,6 +767,32 @@ def _lint_flowchart_body(
             and not _STARTS_WITH_FLOWCHART_ARROW_RE.match(stripped[8:].lstrip())
         ):
             subgraph_stack.append(lineno)
+            rest = stripped[8:].lstrip()
+            if rest:
+                sg_scan = _scan_node_id(rest, 0)
+                if sg_scan is not None:
+                    sg_id, after_sg_id = sg_scan
+                    if after_sg_id < len(rest) and rest[after_sg_id] == "[":
+                        _, ml_jump = _validate_shape_delimiter_content(
+                            stmt=rest,
+                            node_id=sg_id,
+                            after_id=after_sg_id,
+                            matched_open="[",
+                            valid_closers=("]",),
+                            lineno=lineno,
+                            line_idx=line_idx,
+                            stmt_idx=stmt_idx,
+                            pending_stmts=pending_stmts,
+                            body_lines=body_lines,
+                            issues=issues,
+                        )
+                        if ml_jump is not None:
+                            next_line_idx, remaining_tail = ml_jump
+                            line_idx = next_line_idx
+                            pending_stmts = _split_flowchart_statements(
+                                remaining_tail
+                            )
+                            stmt_idx = 0
             continue
 
         skip_match = _FLOWCHART_SKIP_STMT_RE.match(stripped)
@@ -712,185 +931,26 @@ def _lint_flowchart_body(
                     pos = after_id
                     continue
 
-                content_start = after_id + len(matched_open)
-                inner_pos = _skip_hspace(stmt, content_start)
-
-                # Subcase A1: Double-quoted node label `id["..."]`
-                if inner_pos < n and stmt[inner_pos] == '"':
-                    q_end = _find_unescaped_quote(stmt, inner_pos + 1, '"')
-                    if q_end != -1:
-                        after_q = _skip_hspace(stmt, q_end + 1)
-                        matched_closer = _match_closer_at(
-                            stmt, after_q, valid_closers
-                        )
-                        if matched_closer is not None:
-                            pos = after_q + len(matched_closer)
-                        elif after_q >= n:
-                            issues.append(
-                                MermaidIssue(
-                                    lineno,
-                                    f"Unclosed shape delimiter {valid_closers[0]!r} on flowchart node {node_id!r}",
-                                )
-                            )
-                            pos = n
-                        else:
-                            earlier_closers = [
-                                (stmt.find(c, inner_pos + 1, q_end), c)
-                                for c in valid_closers
-                                if stmt.find(c, inner_pos + 1, q_end) != -1
-                            ]
-                            if earlier_closers:
-                                first_c_pos, first_c = min(
-                                    earlier_closers, key=lambda item: item[0]
-                                )
-                                issues.append(
-                                    MermaidIssue(
-                                        lineno,
-                                        f"Unclosed quote in flowchart node {node_id!r} label",
-                                    )
-                                )
-                                pos = first_c_pos + len(first_c)
-                            else:
-                                issues.append(
-                                    MermaidIssue(
-                                        lineno,
-                                        f"Unclosed shape delimiter {valid_closers[0]!r} on flowchart node {node_id!r}",
-                                    )
-                                )
-                                later_closers = [
-                                    (stmt.find(c, after_q), c)
-                                    for c in valid_closers
-                                    if stmt.find(c, after_q) != -1
-                                ]
-                                if later_closers:
-                                    lc_pos, lc = min(
-                                        later_closers, key=lambda item: item[0]
-                                    )
-                                    pos = lc_pos + len(lc)
-                                else:
-                                    pos = n
-                    else:
-                        ml_res = (
-                            _consume_multiline_double_quoted_shape(
-                                body_lines, line_idx, valid_closers
-                            )
-                            if stmt_idx == len(pending_stmts)
-                            and not any(
-                                stmt.find(c, inner_pos + 1) != -1
-                                for c in valid_closers
-                            )
-                            else None
-                        )
-                        if ml_res is not None:
-                            next_line_idx, remaining_tail = ml_res
-                            line_idx = next_line_idx
-                            pending_stmts = _split_flowchart_statements(
-                                remaining_tail
-                            )
-                            stmt_idx = 0
-                            jumped_multiline = True
-                            break
-                        issues.append(
-                            MermaidIssue(
-                                lineno,
-                                f"Unclosed quote in flowchart node {node_id!r} label",
-                            )
-                        )
-                        pos = n
-                    continue
-
-                # Subcase A2: Single-quoted node label `id['...']`
-                if inner_pos < n and stmt[inner_pos] == "'":
-                    q_end = _find_unescaped_quote(stmt, inner_pos + 1, "'")
-                    if q_end != -1:
-                        after_q = _skip_hspace(stmt, q_end + 1)
-                        matched_closer = _match_closer_at(
-                            stmt, after_q, valid_closers
-                        )
-                        if matched_closer is not None:
-                            inner_slice = stmt[inner_pos + 1 : q_end]
-                            if any(
-                                c in _UNQUOTED_SPECIAL_CHARS for c in inner_slice
-                            ):
-                                issues.append(
-                                    MermaidIssue(
-                                        lineno,
-                                        _format_unquoted_special_msg(node_id),
-                                    )
-                                )
-                            pos = after_q + len(matched_closer)
-                            continue
-                    issues.append(
-                        MermaidIssue(
-                            lineno,
-                            f"Unclosed quote in flowchart node {node_id!r} label",
-                        )
-                    )
-                    pos = n
-                    continue
-
-                # Subcase B: Unquoted node label
-                k = content_start
-                inner_paren = 0
-                inner_bracket = 0
-                inner_brace = 0
-                has_special = False
-                closed_at: int | None = None
-
-                while k < n:
-                    candidate_closer = _match_closer_at(stmt, k, valid_closers)
-                    if candidate_closer is not None:
-                        lead = candidate_closer[0]
-                        blocked = (
-                            (lead == ")" and inner_paren > 0)
-                            or (lead in ("]", "/", "\\") and inner_bracket > 0)
-                            or (lead == "}" and inner_brace > 0)
-                        )
-                        if not blocked:
-                            closed_at = k + len(candidate_closer)
-                            break
-
-                    cur = stmt[k]
-                    if cur == "(":
-                        has_special = True
-                        inner_paren += 1
-                    elif cur == ")":
-                        has_special = True
-                        if inner_paren > 0:
-                            inner_paren -= 1
-                    elif cur == "[":
-                        has_special = True
-                        inner_bracket += 1
-                    elif cur == "]":
-                        has_special = True
-                        if inner_bracket > 0:
-                            inner_bracket -= 1
-                    elif cur == "{":
-                        has_special = True
-                        inner_brace += 1
-                    elif cur == "}":
-                        has_special = True
-                        if inner_brace > 0:
-                            inner_brace -= 1
-                    k += 1
-
-                if closed_at is None:
-                    issues.append(
-                        MermaidIssue(
-                            lineno,
-                            f"Unclosed shape delimiter {valid_closers[0]!r} on flowchart node {node_id!r}",
-                        )
-                    )
-                    pos = n
-                else:
-                    if has_special:
-                        issues.append(
-                            MermaidIssue(
-                                lineno,
-                                _format_unquoted_special_msg(node_id),
-                            )
-                        )
-                    pos = closed_at
+                pos, ml_jump = _validate_shape_delimiter_content(
+                    stmt=stmt,
+                    node_id=node_id,
+                    after_id=after_id,
+                    matched_open=matched_open,
+                    valid_closers=valid_closers,
+                    lineno=lineno,
+                    line_idx=line_idx,
+                    stmt_idx=stmt_idx,
+                    pending_stmts=pending_stmts,
+                    body_lines=body_lines,
+                    issues=issues,
+                )
+                if ml_jump is not None:
+                    next_line_idx, remaining_tail = ml_jump
+                    line_idx = next_line_idx
+                    pending_stmts = _split_flowchart_statements(remaining_tail)
+                    stmt_idx = 0
+                    jumped_multiline = True
+                    break
                 continue
 
             pos += 1

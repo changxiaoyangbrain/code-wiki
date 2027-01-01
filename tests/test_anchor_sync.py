@@ -702,3 +702,160 @@ def test_crlf_newline_preservation_cli_errors_and_arbitrary_cwd(
         check=False,
     )
     assert sub_proc.returncode == 0, sub_proc.stdout + sub_proc.stderr
+
+
+def test_security_containment_broken_target_skips_and_enclosing_class_mode3(
+    tmp_path: Path,
+) -> None:
+    sync_mod, verify_mod = _load_sync_and_verify()
+
+    repo = tmp_path / "repo"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "src").mkdir(parents=True)
+
+    # 1. [Important-1A] Write-containment guard on --paths (relative '../' and escaping symlink)
+    outside_doc = tmp_path / "outside.md"
+    outside_orig = '# Outside\n\n- [svc](repo/src/orders.py#L1-L2 "symbol:OrderService.create_order")\n'
+    outside_doc.write_text(outside_orig, encoding="utf-8")
+
+    escaped_raised = False
+    try:
+        sync_mod.sync_anchors(repo, paths=[Path("../outside.md")], write=True)
+    except ValueError as exc:
+        escaped_raised = True
+        assert "escapes repository root" in str(exc)
+    assert escaped_raised, "sync_anchors must reject --paths escaping repo_root"
+    assert outside_doc.read_text(encoding="utf-8") == outside_orig
+
+    esc_code, _, esc_err = _run_cli_captured(
+        sync_mod, ["--root", str(repo), "--paths", "../outside.md", "--write"]
+    )
+    assert esc_code == 1
+    assert "escapes repository root" in esc_err
+
+    escape_symlink = repo / "docs" / "escape_symlink.md"
+    escape_symlink.symlink_to(outside_doc)
+    symlink_raised = False
+    try:
+        sync_mod.sync_anchors(repo, paths=[Path("docs/escape_symlink.md")], write=True)
+    except ValueError as exc:
+        symlink_raised = True
+        assert "escapes repository root" in str(exc)
+    assert symlink_raised, "sync_anchors must reject symlinks resolving outside repo_root"
+    escape_symlink.unlink()
+
+    # 2. [Important-1B] Fail-closed AnchorSkip on outside-repo & missing-target in .md and Codemap .json
+    broken_md = repo / "docs" / "broken.md"
+    broken_md.write_text(
+        "# Broken Symbol Targets\n\n"
+        '- Relative escape: [out](../../outside.py#L1-L2 "symbol:leak_fn")\n'
+        '- Absolute escape: [abs](/etc/passwd#L1 "symbol:root_entry")\n'
+        "- Missing py target (implicit): [deleted.py](../src/deleted.py#L10-L20)\n"
+        '- Missing ts target (explicit): [gone.ts](../src/gone.ts#L1-L5 "symbol:GoneFn")\n',
+        encoding="utf-8",
+    )
+    broken_cm = repo / "docs" / "broken.json"
+    broken_cm.write_text(
+        json.dumps(
+            {
+                "title": "Broken Codemap",
+                "traces": [
+                    {
+                        "id": 1,
+                        "locations": [
+                            {
+                                "id": "1a",
+                                "path": "../outside.py",
+                                "lineNumber": 1,
+                                "symbol": "leak_fn",
+                            },
+                            {
+                                "id": "1b",
+                                "path": "/abs/escape.py",
+                                "lineNumber": 2,
+                                "symbol": "abs_fn",
+                            },
+                            {
+                                "id": "1c",
+                                "path": "src/deleted.py",
+                                "lineNumber": 5,
+                                "symbol": "deleted_fn",
+                            },
+                        ],
+                    }
+                ],
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    broken_report = sync_mod.sync_anchors(
+        repo, paths=[broken_md, broken_cm], write=False
+    )
+    skip_reasons = [s.reason for s in broken_report.skips]
+    assert skip_reasons.count("outside-repo") == 4, (
+        f"Expected 4 outside-repo skips, got {broken_report.skips}"
+    )
+    assert skip_reasons.count("missing-target") == 3, (
+        f"Expected 3 missing-target skips, got {broken_report.skips}"
+    )
+
+    chk_broken_code, _, _ = _run_cli_captured(
+        sync_mod,
+        [
+            "--root",
+            str(repo),
+            "--paths",
+            "docs/broken.md",
+            "docs/broken.json",
+            "--check",
+        ],
+    )
+    assert chk_broken_code == 1, "sync --check must exit 1 when broken/escaping targets are skipped"
+
+    # 3. [Important-2 & Minor-2] Enclosing-class Mode 3 convergence & multi-link non-collapse
+    orders_lines = [
+        "class OrderService:",  # L1
+        "    def helper_a(self) -> int:",  # L2
+        "        return 1",  # L3
+    ]
+    for i in range(4, 20):
+        orders_lines.append(f"    # class body padding {i}")  # L4..L19
+    orders_lines.extend(
+        [
+            "    def create_order(self) -> bool:",  # L20
+            "        return True",  # L21
+        ]
+    )
+    assert len(orders_lines) == 21
+    (repo / "src" / "orders.py").write_text(
+        "\n".join(orders_lines) + "\n", encoding="utf-8"
+    )
+
+    enclosing_md = repo / "docs" / "enclosing.md"
+    enclosing_md.write_text(
+        "# Enclosing Class Mode 3\n\n"
+        "- Stale span inside class body: [orders.py](../src/orders.py#L5-L7)\n"
+        "  - Dispatches `OrderService.create_order`\n"
+        "- Two unlabeled links on one line: [part1](../src/orders.py#L5-L6) and [part2](../src/orders.py#L8-L9) for `OrderService.create_order`\n",
+        encoding="utf-8",
+    )
+
+    enc_report = sync_mod.sync_anchors(repo, paths=[enclosing_md], write=True)
+    assert enc_report.skips == ()
+    after_enc = enclosing_md.read_text(encoding="utf-8")
+    # Must converge directly to #L20-L21 without bloating to #L5-L21
+    assert (
+        "- Stale span inside class body: [orders.py](../src/orders.py#L20-L21)"
+        in after_enc
+    ), after_enc
+    # Second link on the same line must NOT collapse onto #L20-L21
+    assert (
+        "[part1](../src/orders.py#L20-L21) and [part2](../src/orders.py#L8-L9)"
+        in after_enc
+    ), after_enc
+    assert verify_mod.verify_paths(repo, [enclosing_md], skip_git_check=True) == []
+    assert sync_mod.sync_anchors(repo, paths=[enclosing_md], write=False).updates == ()
+

@@ -554,6 +554,76 @@ def test_advanced_edge_cases_multiline_quotes_single_quotes_and_keyword_prefixes
     assert "pipe" in pipe_unclosed[0].message.lower()
 
 
+def test_subgraph_bracketed_headers_and_ribbon_html_entity_semicolons() -> None:
+    ml = _load_mermaid_linter()
+
+    # Valid free-text subgraph with parens (no '[' immediately after first ID),
+    # valid double-quoted subgraph id["..."], and valid asymmetric ribbon with HTML entity `;`
+    valid_lines = [
+        "flowchart LR",
+        "    subgraph Backend (v2)",
+        '        Ribbon>Async &amp; Flag &#59; Ready] --> Next["Step (2)"]; Next --> Done',
+        "    end",
+        '    subgraph QuotedSG["Gateway (v3)"]',
+        "        Done --> Out",
+        "    end",
+    ]
+    assert ml.lint_mermaid_lines(valid_lines, start_line=1) == []
+
+    # Invalid unquoted parens in bracketed `subgraph SG[Backend (v2)]`
+    bad_sg_parens = ml.lint_mermaid_lines(
+        [
+            "flowchart TD",
+            "    subgraph SG[Backend (v2)]",
+            "        A --> B",
+            "    end",
+        ],
+        start_line=10,
+    )
+    assert len(bad_sg_parens) == 1
+    assert bad_sg_parens[0].line == 11
+    assert "'SG'" in bad_sg_parens[0].message
+
+    # Unclosed quote in `subgraph SG["Unclosed]`
+    bad_sg_quote = ml.lint_mermaid_lines(
+        [
+            "flowchart TD",
+            '    subgraph SG["Unclosed]',
+            '        A["Valid Node"] --> B',
+            "    end",
+        ],
+        start_line=20,
+    )
+    assert len(bad_sg_quote) == 1
+    assert bad_sg_quote[0].line == 21
+    assert "'SG'" in bad_sg_quote[0].message
+    assert "quote" in bad_sg_quote[0].message.lower()
+
+    # Unclosed bracket in `subgraph SG[Unclosed`
+    bad_sg_bracket = ml.lint_mermaid_lines(
+        [
+            "flowchart TD",
+            "    subgraph SG[Unclosed",
+            "        A --> B",
+            "    end",
+        ],
+        start_line=30,
+    )
+    assert len(bad_sg_bracket) == 1
+    assert bad_sg_bracket[0].line == 31
+    assert "'SG'" in bad_sg_bracket[0].message
+
+    # Unquoted parens inside asymmetric ribbon containing HTML entity `;` must report unquoted special char
+    bad_ribbon = ml.lint_mermaid_lines(
+        ["flowchart LR", "    Ribbon>Async &amp; (Flag)] --> Next"],
+        start_line=40,
+    )
+    assert len(bad_ribbon) == 1
+    assert bad_ribbon[0].line == 41
+    assert "Unquoted special character" in bad_ribbon[0].message
+    assert "'Ribbon'" in bad_ribbon[0].message
+
+
 if __name__ == "__main__":
     for _name, _fn in list(globals().items()):
         if _name.startswith("test_") and callable(_fn):

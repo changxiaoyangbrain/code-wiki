@@ -502,3 +502,26 @@ def test_init_skips_syntax_broken_python_entrypoints_and_gitignored_root_readmes
     assert validator.verify_paths(only_broken, skip_git_check=True) == []
 
 
+def test_quote_mermaid_label_escapes_trailing_backslash_directory(
+    tmp_path: Path,
+) -> None:
+    scanner = _load_scanner()
+    validator = _load_validator()
+
+    quoted = scanner._quote_mermaid_label("dir_with_trailing_\\")
+    assert "\\" not in quoted, f"Raw backslash must be HTML-escaped in Mermaid label: {quoted!r}"
+    assert "&#92;" in quoted
+
+    repo = tmp_path / "posix_backslash_repo"
+    bs_dir = repo / "pkg_bs\\"
+    bs_dir.mkdir(parents=True)
+    (bs_dir / "worker.py").write_text(
+        "def run_worker() -> int:\n    return 1\n",
+        encoding="utf-8",
+    )
+    created = scanner.init_code_wiki(repo)
+    assert len(created) == 2
+    assert validator.verify_paths(repo, skip_git_check=True) == []
+
+
+

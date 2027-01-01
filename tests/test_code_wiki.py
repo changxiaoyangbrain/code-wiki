@@ -1381,6 +1381,17 @@ def test_v03_sync_mermaid_packaging_and_pages_template(tmp_path: Path) -> None:
             f"Missing {required_token!r} in examples/github-pages-wiki.yml"
         )
 
+    before_jobs, _, after_jobs = pages_text.partition("\njobs:\n")
+    assert "contents: read" in before_jobs
+    assert "pages: write" not in before_jobs, (
+        "pages: write must be scoped to deploy-wiki job, not workflow-level"
+    )
+    assert "id-token: write" not in before_jobs, (
+        "id-token: write must be scoped to deploy-wiki job, not workflow-level"
+    )
+    _, _, deploy_section = after_jobs.partition("  deploy-wiki:\n")
+    assert "pages: write" in deploy_section and "id-token: write" in deploy_section
+
     try:
         import yaml  # type: ignore[import-untyped]
     except ModuleNotFoundError:
@@ -1393,6 +1404,35 @@ def test_v03_sync_mermaid_packaging_and_pages_template(tmp_path: Path) -> None:
             assert "${{ inputs." not in str(step.get("run") or "")
         pages_data = yaml.safe_load(pages_text)
         assert isinstance(pages_data, dict) and "jobs" in pages_data
+        assert pages_data.get("permissions") == {"contents": "read"}, (
+            "Workflow-level permissions must be strictly contents: read"
+        )
+        deploy_perms = pages_data["jobs"]["deploy-wiki"].get("permissions")
+        assert deploy_perms == {"pages": "write", "id-token": "write"}, (
+            "pages: write and id-token: write must be scoped to deploy-wiki job"
+        )
+
+    # Dynamic prog name: "code-wiki" for console entrypoint vs "code_wiki.py" for script invocation
+    prog_proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys\n"
+                "from code_wiki_cli.code_wiki import build_parser\n"
+                "sys.argv[0] = '/usr/local/bin/code-wiki'\n"
+                "assert build_parser().prog == 'code-wiki', build_parser().prog\n"
+                "sys.argv[0] = 'skills/code-wiki/scripts/code_wiki.py'\n"
+                "assert build_parser().prog == 'code_wiki.py', build_parser().prog\n"
+            ),
+        ],
+        cwd=run_cwd,
+        env=pkg_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert prog_proc.returncode == 0, prog_proc.stdout + prog_proc.stderr
 
     skill_text = (REPO_ROOT / "skills" / "code-wiki" / "SKILL.md").read_text(
         encoding="utf-8"

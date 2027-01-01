@@ -9,11 +9,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Least-privilege permissions required for GitHub Pages OIDC artifact deployment
+# Workflow-level least-privilege default: read-only repository contents
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: "code-wiki-pages"
@@ -55,6 +53,10 @@ jobs:
     needs: build-wiki
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Scope Pages deployment and OIDC token permissions strictly to the deploy job
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

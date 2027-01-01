@@ -652,6 +652,7 @@ def _quote_mermaid_label(label: str) -> str:
     cleaned = label.replace("\r", " ").replace("\n", " ").strip() or "root"
     escaped = (
         cleaned.replace("&", "&amp;")
+        .replace("\\", "&#92;")
         .replace('"', "&quot;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")

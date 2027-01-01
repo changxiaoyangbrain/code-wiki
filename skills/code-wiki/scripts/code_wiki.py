@@ -21,8 +21,10 @@ VERSION = "0.3.0"
 
 
 def build_parser() -> argparse.ArgumentParser:
+    raw_prog = Path(sys.argv[0]).name if sys.argv and sys.argv[0] else ""
+    prog_name = raw_prog if raw_prog in ("code-wiki", "code_wiki.py") else "code-wiki"
     parser = argparse.ArgumentParser(
-        prog="code_wiki.py",
+        prog=prog_name,
         description=(
             "Unified zero-dependency CLI for Code Wiki living documentation "
             "(verify, scan, init, sync, impact, export)."
