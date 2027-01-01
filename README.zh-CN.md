@@ -1,6 +1,6 @@
 # code-wiki
 
-[English](./README.md) | 简体中文
+[English](./README.md) | 简体中文 | **[在线交互演示站 (GitHub Pages)](https://changxiaoyangbrain.github.io/code-wiki/)**
 
 零依赖 **Code Wiki** 活文档技能包、6 大子命令统一 CLI、`#L` 符号锚点自动同步引擎、Mermaid 静态语法排雷器、单文件交互式 HTML 门户导出器与可复用 GitHub Action，面向主流 AI 编程助手（Antigravity、Claude Code、Codex、Cursor、Gemini CLI、Copilot CLI）。
 
@@ -81,7 +81,7 @@ jobs:
           export-html: "${{ runner.temp }}/code-wiki-portal.html"
 ```
 
-如需将交互式 HTML Code Wiki 门户自动部署到 **GitHub Pages**，可直接复制最小权限工作流模板 [examples/github-pages-wiki.yml](./examples/github-pages-wiki.yml) 到目标仓库的 `.github/workflows/code-wiki-pages.yml`。
+如需将交互式 HTML Code Wiki 门户自动部署到 **GitHub Pages**，可先在线体验本仓库实时构建的自举三栏交互门户 https://changxiaoyangbrain.github.io/code-wiki/（由 [.github/workflows/pages.yml](./.github/workflows/pages.yml) 自动发布），或直接复制最小权限工作流模板 [examples/github-pages-wiki.yml](./examples/github-pages-wiki.yml) 到目标仓库的 `.github/workflows/code-wiki-pages.yml`。
 
 | 输入参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |

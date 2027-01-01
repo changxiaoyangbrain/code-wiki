@@ -1,6 +1,6 @@
 # code-wiki
 
-English | [简体中文](./README.zh-CN.md)
+English | [简体中文](./README.zh-CN.md) | **[Live Interactive Demo Portal](https://changxiaoyangbrain.github.io/code-wiki/)**
 
 Zero-dependency **Code Wiki** living documentation skill, 6-command unified CLI, `#L` symbol-anchor auto-sync engine, static Mermaid syntax linter, interactive HTML portal exporter, and reusable GitHub Action for AI coding agents (Antigravity, Claude Code, Codex, Cursor, Gemini CLI, Copilot CLI).
 
@@ -81,7 +81,7 @@ jobs:
           export-html: "${{ runner.temp }}/code-wiki-portal.html"
 ```
 
-Want to publish the interactive HTML Code Wiki portal automatically to **GitHub Pages**? Copy the ready-made least-privilege workflow template at [examples/github-pages-wiki.yml](./examples/github-pages-wiki.yml) into `.github/workflows/code-wiki-pages.yml`.
+Want to publish the interactive HTML Code Wiki portal automatically to **GitHub Pages**? Explore `code-wiki`'s own live dogfooded 3-column portal at https://changxiaoyangbrain.github.io/code-wiki/ (deployed via [.github/workflows/pages.yml](./.github/workflows/pages.yml)), or copy the ready-made least-privilege workflow template at [examples/github-pages-wiki.yml](./examples/github-pages-wiki.yml) into `.github/workflows/code-wiki-pages.yml`.
 
 | Input | Default | Description |
 | :--- | :--- | :--- |
