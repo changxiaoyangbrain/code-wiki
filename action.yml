@@ -1,5 +1,5 @@
 name: "Code Wiki Living Docs Gate"
-description: "Zero-dependency living documentation validator: checks relative file links, #L line anchors, multi-language symbol spans, Mermaid blocks, Codemap JSONs, drift, and HTML export."
+description: "Zero-dependency living documentation validator: checks relative file links, #L line anchors, multi-language symbol spans, anchor sync, Mermaid syntax, Codemap JSONs, drift, and HTML export."
 author: "changxiaoyangbrain"
 
 branding:
@@ -25,6 +25,10 @@ inputs:
     default: "false"
   skip-git-check:
     description: "Skip git baseline commit existence and source-drift checks (true/false)"
+    required: false
+    default: "false"
+  check-sync:
+    description: "Run 'code_wiki.py sync --check' to fail if explicit symbol spans or shifted anchors are out of sync (true/false)"
     required: false
     default: "false"
   impact-range:
@@ -68,6 +72,7 @@ runs:
         INPUT_PATHS: ${{ inputs.paths }}
         INPUT_FAIL_ON_DRIFT: ${{ inputs.fail-on-drift }}
         INPUT_SKIP_GIT_CHECK: ${{ inputs.skip-git-check }}
+        INPUT_CHECK_SYNC: ${{ inputs.check-sync }}
         INPUT_IMPACT_RANGE: ${{ inputs.impact-range }}
         INPUT_EXPORT_HTML: ${{ inputs.export-html }}
         INPUT_EMBED_SOURCE: ${{ inputs.embed-source }}
@@ -93,6 +98,7 @@ runs:
 
         fail_on_drift = parse_bool("INPUT_FAIL_ON_DRIFT", "fail-on-drift")
         skip_git_check = parse_bool("INPUT_SKIP_GIT_CHECK", "skip-git-check")
+        check_sync = parse_bool("INPUT_CHECK_SYNC", "check-sync")
         embed_source = parse_bool("INPUT_EMBED_SOURCE", "embed-source")
 
         cli_path = (os.environ.get("CODE_WIKI_CLI") or "").strip()
@@ -114,6 +120,7 @@ runs:
         if skip_git_check:
             verify_cmd.append("--skip-git-check")
 
+        safe_paths: list[str] = []
         raw_paths = (os.environ.get("INPUT_PATHS") or "").strip()
         if raw_paths:
             safe_paths = [
@@ -124,6 +131,23 @@ runs:
                 verify_cmd.extend(["--paths", *safe_paths])
 
         verify_rc = subprocess.call(verify_cmd)
+
+        sync_rc = 0
+        if check_sync:
+            if not (cli_path and Path(cli_path).is_file()):
+                print("❌ check-sync requires CODE_WIKI_CLI (code_wiki.py)", file=sys.stderr)
+                sync_rc = 2
+            else:
+                sync_cmd = [
+                    sys.executable,
+                    cli_path,
+                    "sync",
+                    f"--root={root_arg}",
+                    "--check",
+                    *([f"--config={cfg}"] if cfg else []),
+                    *(["--paths", *safe_paths] if safe_paths else []),
+                ]
+                sync_rc = subprocess.call(sync_cmd)
 
         if impact_range and cli_path and Path(cli_path).is_file():
             impact_cmd = [
@@ -180,6 +204,8 @@ runs:
 
         if verify_rc != 0:
             raise SystemExit(verify_rc)
+        if sync_rc != 0:
+            raise SystemExit(sync_rc)
 
         if export_html:
             export_cmd = [

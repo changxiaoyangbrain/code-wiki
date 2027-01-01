@@ -5,8 +5,9 @@ Validates managed Markdown architecture/flow pages, standalone Mermaid (.mmd)
 files, and Codemap (.json) traces using only the Python 3.10+ standard library:
 1. Blocks developer-machine absolute paths (/Volumes/, /Users/, /home/<user>/, C:\\Users\\)
    and optional project-configured `forbidden_patterns` from `.code-wiki.json`.
-2. Enforces commit-baseline headers (Chinese or English) and closed ```mermaid
-   diagrams on core Code Wiki pages, plus fail-closed fence matching.
+2. Enforces commit-baseline headers (Chinese or English), closed ```mermaid
+   diagrams on core Code Wiki pages, fail-closed fence matching, and static
+   `mermaid-syntax` validation across Markdown Mermaid blocks and `.mmd` files.
 3. Verifies every Markdown relative link resolves inside `repo_root` to an
    existing regular file (not a bare directory) with valid `#L<start>[-L<end>]`
    line bounds, supporting Next.js `[id]` / `(group)` paths and escaped brackets.
@@ -40,6 +41,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+from mermaid_linter import lint_mermaid_lines  # noqa: E402
 from symbol_indexers import (  # noqa: E402
     SUPPORTED_SYMBOL_EXTENSIONS,
     SymbolIndex,
@@ -810,6 +812,8 @@ def _verify_markdown_file(
     active_fence_len = 0
     active_fence_start = 0
     in_mermaid_fence = False
+    mermaid_content_start = 0
+    mermaid_buf: list[str] = []
     has_closed_mermaid = False
     baseline_found = False
     valid_baseline_sha: str | None = None
@@ -844,6 +848,9 @@ def _verify_markdown_file(
                 active_fence_len = marker_len
                 active_fence_start = lineno
                 in_mermaid_fence = info.lower().split()[0:1] == ["mermaid"]
+                if in_mermaid_fence:
+                    mermaid_content_start = active_fence_start + 1
+                    mermaid_buf = []
             elif (
                 marker_char == active_fence_char
                 and marker_len >= active_fence_len
@@ -851,13 +858,25 @@ def _verify_markdown_file(
             ):
                 if in_mermaid_fence:
                     has_closed_mermaid = True
+                    for issue in lint_mermaid_lines(
+                        mermaid_buf, start_line=mermaid_content_start
+                    ):
+                        violations.append(
+                            Violation(rel, issue.line, "mermaid-syntax", issue.message)
+                        )
+                    mermaid_buf = []
                 active_fence_char = None
                 active_fence_len = 0
                 active_fence_start = 0
                 in_mermaid_fence = False
+                mermaid_content_start = 0
+            elif in_mermaid_fence:
+                mermaid_buf.append(line)
             continue
 
         if active_fence_char is not None:
+            if in_mermaid_fence:
+                mermaid_buf.append(line)
             continue
 
         baseline_match = BASELINE_RE.search(line)
@@ -1169,6 +1188,10 @@ def _verify_mermaid_file(
                 violations.append(
                     Violation(rel, idx, "forbidden-pattern", fp.message)
                 )
+    for issue in lint_mermaid_lines(lines, start_line=1):
+        violations.append(
+            Violation(rel, issue.line, "mermaid-syntax", issue.message)
+        )
     return violations
 
 

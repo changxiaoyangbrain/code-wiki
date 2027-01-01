@@ -1054,6 +1054,359 @@ def test_unified_cli_installer_and_action_v02_features(tmp_path: Path) -> None:
         assert ext in skill_text, f"SKILL.md missing extension {ext}"
 
 
+def test_v03_sync_mermaid_packaging_and_pages_template(tmp_path: Path) -> None:
+    import shutil as _shutil
+
+    module = _load_module()
+    code_wiki_cli = REPO_ROOT / "skills" / "code-wiki" / "scripts" / "code_wiki.py"
+
+    # 1. verify_paths catches [mermaid-syntax] in both .md fences and standalone .mmd files
+    mmd_repo = tmp_path / "mermaid_repo"
+    _seed_default_repo(mmd_repo, english_header=True)
+    (mmd_repo / "docs" / "architecture.md").write_text(
+        "# System Architecture\n\n"
+        "> **Code Wiki Baseline**: Verified against commit `a1b2c3d` (Updated: `2026-12-29`).\n\n"
+        "```mermaid\n"
+        "flowchart TD\n"
+        "  subgraph Core\n"
+        "    A[Parse (AST)] --> B\n"
+        "```\n\n"
+        '- Service: [service.py](../src/orders/service.py#L4-L6 "symbol:OrderService.create_order")\n',
+        encoding="utf-8",
+    )
+    (mmd_repo / "docs" / "flows" / "diagrams" / "01-order-flow.mmd").write_text(
+        "flowchart LR\n"
+        "  Step1[Load (Config)] --> Step2\n"
+        "  subgraph Pipeline\n",
+        encoding="utf-8",
+    )
+
+    mmd_violations = module.verify_paths(mmd_repo, skip_git_check=True)
+    arch_mmd_v = [
+        v
+        for v in mmd_violations
+        if v.path == "docs/architecture.md" and v.rule == "mermaid-syntax"
+    ]
+    standalone_mmd_v = [
+        v
+        for v in mmd_violations
+        if v.path == "docs/flows/diagrams/01-order-flow.mmd"
+        and v.rule == "mermaid-syntax"
+    ]
+    assert len(arch_mmd_v) >= 2, f"Expected >=2 mermaid-syntax errors in .md, got {arch_mmd_v}"
+    assert any(v.line == 8 and "'A'" in v.message for v in arch_mmd_v)
+    assert any(v.line == 7 and "subgraph" in v.message for v in arch_mmd_v)
+    assert len(standalone_mmd_v) >= 2, (
+        f"Expected >=2 mermaid-syntax errors in .mmd, got {standalone_mmd_v}"
+    )
+    assert any(v.line == 2 and "'Step1'" in v.message for v in standalone_mmd_v)
+    assert any(v.line == 3 and "subgraph" in v.message for v in standalone_mmd_v)
+
+    # Unclosed ```mermaid fence at EOF must report unclosed-fence without double-reporting mermaid-syntax
+    unclosed_doc = mmd_repo / "docs" / "flows" / "README.md"
+    unclosed_doc.write_text(
+        "# Core Flows\n\n```mermaid\nflowchart TD\n  A[Parse (AST)] --> B\n",
+        encoding="utf-8",
+    )
+    unclosed_v = module.verify_paths(mmd_repo, [unclosed_doc], skip_git_check=True)
+    assert [v.rule for v in unclosed_v] == ["unclosed-fence"]
+
+    # 2. code_wiki.py --version (0.3.0) and sync --check / sync --write CLI end-to-end
+    ver_proc = subprocess.run(
+        [sys.executable, str(code_wiki_cli), "--version"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ver_proc.returncode == 0, ver_proc.stdout + ver_proc.stderr
+    assert ver_proc.stdout.strip() == "code-wiki 0.3.0"
+
+    help_proc = subprocess.run(
+        [sys.executable, str(code_wiki_cli), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_proc.returncode == 0
+    assert "{verify,scan,init,sync,impact,export}" in help_proc.stdout
+
+    sync_repo = tmp_path / "sync_repo"
+    _seed_default_repo(sync_repo, english_header=True)
+    svc_file = sync_repo / "src" / "orders" / "service.py"
+    pad = "\n".join(f"# pad {i}" for i in range(1, 11))
+    svc_file.write_text(
+        f"{pad}\n{svc_file.read_text(encoding='utf-8')}",
+        encoding="utf-8",
+    )
+
+    check_fail = subprocess.run(
+        [
+            sys.executable,
+            str(code_wiki_cli),
+            "sync",
+            "--root",
+            str(sync_repo),
+            "--check",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert check_fail.returncode == 1
+    assert "out-of-sync" in check_fail.stdout
+
+    write_ok = subprocess.run(
+        [
+            sys.executable,
+            str(code_wiki_cli),
+            "sync",
+            "--root",
+            str(sync_repo),
+            "--write",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert write_ok.returncode == 0, write_ok.stdout + write_ok.stderr
+    updated_arch = (sync_repo / "docs" / "architecture.md").read_text(encoding="utf-8")
+    assert "`a1b2c3d`" in updated_arch, "sync --write must preserve baseline commit SHA"
+    assert "#L15-L16" in updated_arch
+    updated_cm = json.loads(
+        (sync_repo / "docs" / "flows" / "codemaps" / "01-order-flow.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert updated_cm["traces"][0]["locations"][0]["lineNumber"] == 15
+
+    check_pass = subprocess.run(
+        [
+            sys.executable,
+            str(code_wiki_cli),
+            "sync",
+            "--root",
+            str(sync_repo),
+            "--check",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert check_pass.returncode == 0, check_pass.stdout + check_pass.stderr
+    assert "0 updates" in check_pass.stdout
+    assert module.verify_paths(sync_repo, skip_git_check=True) == []
+
+    # 3. Zero-duplication pyproject.toml + __init__.py + code_wiki_cli package + install.sh
+    pkg_init = REPO_ROOT / "skills" / "code-wiki" / "scripts" / "__init__.py"
+    pyproject_path = REPO_ROOT / "pyproject.toml"
+    assert pkg_init.is_file(), f"Missing {pkg_init}"
+    assert '__version__ = "0.3.0"' in pkg_init.read_text(encoding="utf-8")
+    assert pyproject_path.is_file(), f"Missing {pyproject_path}"
+    pyproject_text = pyproject_path.read_text(encoding="utf-8")
+
+    try:
+        import tomllib as _tomllib  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        _tomllib = None
+
+    if _tomllib is not None:
+        pyproject_data = _tomllib.loads(pyproject_text)
+        assert pyproject_data["build-system"]["build-backend"] == "setuptools.build_meta"
+        assert "setuptools>=61.0" in pyproject_data["build-system"]["requires"]
+        proj = pyproject_data["project"]
+        assert proj["name"] == "code-wiki"
+        assert proj["version"] == "0.3.0"
+        assert proj["requires-python"] == ">=3.10"
+        assert proj["dependencies"] == []
+        assert proj["scripts"]["code-wiki"] == "code_wiki_cli.code_wiki:main"
+        st_cfg = pyproject_data["tool"]["setuptools"]
+        assert st_cfg["package-dir"] == {"code_wiki_cli": "skills/code-wiki/scripts"}
+        assert st_cfg["packages"] == ["code_wiki_cli"]
+
+    for expected_snippet in (
+        'build-backend = "setuptools.build_meta"',
+        '"setuptools>=61.0"',
+        'name = "code-wiki"',
+        'version = "0.3.0"',
+        'requires-python = ">=3.10"',
+        "dependencies = []",
+        'code-wiki = "code_wiki_cli.code_wiki:main"',
+        "skills/code-wiki/scripts",
+    ):
+        assert expected_snippet in pyproject_text, (
+            f"Missing {expected_snippet!r} in pyproject.toml"
+        )
+
+    # Simulate installed code_wiki_cli package mapped from skills/code-wiki/scripts
+    sim_site = tmp_path / "sim_site_packages"
+    sim_pkg = sim_site / "code_wiki_cli"
+    sim_pkg.mkdir(parents=True)
+    for py_src in (REPO_ROOT / "skills" / "code-wiki" / "scripts").glob("*.py"):
+        _shutil.copy2(py_src, sim_pkg / py_src.name)
+
+    run_cwd = Path("/tmp") if Path("/tmp").is_dir() else Path(tempfile.gettempdir())
+    pkg_env = {**os.environ, "PYTHONPATH": str(sim_site)}
+    pkg_proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import code_wiki_cli\n"
+                "from code_wiki_cli.code_wiki import main\n"
+                "assert code_wiki_cli.__version__ == '0.3.0'\n"
+                f"assert main(['sync', '--root', {str(sync_repo)!r}, '--check']) == 0\n"
+                "raise SystemExit(main(['--version']))\n"
+            ),
+        ],
+        cwd=run_cwd,
+        env=pkg_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pkg_proc.returncode == 0, pkg_proc.stdout + pkg_proc.stderr
+    assert "code-wiki 0.3.0" in pkg_proc.stdout
+
+    installed_v03 = tmp_path / "installed_v03_skill"
+    inst_res = subprocess.run(
+        ["bash", str(REPO_ROOT / "install.sh"), "--target", str(installed_v03)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert inst_res.returncode == 0, inst_res.stdout + inst_res.stderr
+    for script_name in ("anchor_sync.py", "mermaid_linter.py", "__init__.py"):
+        assert (installed_v03 / "scripts" / script_name).is_file(), (
+            f"install.sh did not copy {script_name}"
+        )
+    assert os.access(installed_v03 / "scripts" / "anchor_sync.py", os.X_OK), (
+        "install.sh must chmod +x anchor_sync.py"
+    )
+
+    # 4. action.yml check-sync, ci.yml dogfooding, examples/github-pages-wiki.yml, and SKILL.md
+    action_text = (REPO_ROOT / "action.yml").read_text(encoding="utf-8")
+    ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "check-sync:" in action_text
+    assert "INPUT_CHECK_SYNC:" in action_text
+    assert 'check-sync: "true"' in ci_text or "check-sync: 'true'" in ci_text
+
+    runner_script = _extract_action_runner_script(action_text)
+    assert "${{ inputs." not in runner_script
+
+    action_env = {
+        **os.environ,
+        "CODE_WIKI_CLI": str(code_wiki_cli),
+        "VALIDATOR_SCRIPT": str(VALIDATOR_PATH),
+        "INPUT_ROOT": str(sync_repo),
+        "INPUT_CONFIG": "",
+        "INPUT_PATHS": "",
+        "INPUT_FAIL_ON_DRIFT": "false",
+        "INPUT_SKIP_GIT_CHECK": "true",
+        "INPUT_CHECK_SYNC": "false",
+        "INPUT_IMPACT_RANGE": "",
+        "INPUT_EXPORT_HTML": "",
+        "INPUT_EMBED_SOURCE": "false",
+    }
+
+    bad_sync_bool = subprocess.run(
+        ["bash", "-c", runner_script],
+        env={**action_env, "INPUT_CHECK_SYNC": "invalid"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_sync_bool.returncode == 2
+    assert "check-sync" in bad_sync_bool.stderr
+
+    # Overlapping untrimmed explicit span (#L1-L16) passes verify alone, but fails when check-sync=true
+    (sync_repo / "docs" / "architecture.md").write_text(
+        updated_arch.replace("#L15-L16", "#L1-L16"),
+        encoding="utf-8",
+    )
+    untrimmed_ok = subprocess.run(
+        ["bash", "-c", runner_script],
+        env={**action_env, "INPUT_CHECK_SYNC": "false"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert untrimmed_ok.returncode == 0, untrimmed_ok.stdout + untrimmed_ok.stderr
+
+    blocked_html = tmp_path / "blocked-by-sync.html"
+    untrimmed_fail = subprocess.run(
+        ["bash", "-c", runner_script],
+        env={
+            **action_env,
+            "INPUT_CHECK_SYNC": "true",
+            "INPUT_EXPORT_HTML": str(blocked_html),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert untrimmed_fail.returncode == 1
+    assert not blocked_html.exists()
+
+    (sync_repo / "docs" / "architecture.md").write_text(updated_arch, encoding="utf-8")
+    synced_html = tmp_path / "synced-ok.html"
+    synced_ok = subprocess.run(
+        ["bash", "-c", runner_script],
+        env={
+            **action_env,
+            "INPUT_CHECK_SYNC": "true",
+            "INPUT_EXPORT_HTML": str(synced_html),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert synced_ok.returncode == 0, synced_ok.stdout + synced_ok.stderr
+    assert synced_html.is_file()
+
+    pages_wf = REPO_ROOT / "examples" / "github-pages-wiki.yml"
+    assert pages_wf.is_file(), f"Missing {pages_wf}"
+    pages_text = pages_wf.read_text(encoding="utf-8")
+    for required_token in (
+        "changxiaoyangbrain/code-wiki@v1",
+        "${{ runner.temp }}/wiki-site/index.html",
+        "actions/configure-pages@v5",
+        "actions/upload-pages-artifact@v3",
+        "actions/deploy-pages@v4",
+        "contents: read",
+        "pages: write",
+        "id-token: write",
+        "embed-source",
+    ):
+        assert required_token in pages_text, (
+            f"Missing {required_token!r} in examples/github-pages-wiki.yml"
+        )
+
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ModuleNotFoundError:
+        yaml = None
+
+    if yaml is not None:
+        action_data = yaml.safe_load(action_text)
+        assert str(action_data["inputs"]["check-sync"].get("default")).lower() == "false"
+        for step in action_data["runs"]["steps"]:
+            assert "${{ inputs." not in str(step.get("run") or "")
+        pages_data = yaml.safe_load(pages_text)
+        assert isinstance(pages_data, dict) and "jobs" in pages_data
+
+    skill_text = (REPO_ROOT / "skills" / "code-wiki" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    for skill_token in (
+        "sync",
+        "--write",
+        "--check",
+        "mermaid-syntax",
+        "uvx --from git+https://github.com/changxiaoyangbrain/code-wiki code-wiki",
+    ):
+        assert skill_token in skill_text, f"Missing {skill_token!r} in SKILL.md"
+
+
 class _StdlibMonkeyPatch:
     _MISSING = object()
 

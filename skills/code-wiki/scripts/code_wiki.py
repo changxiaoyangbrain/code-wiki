@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified zero-dependency CLI for Code Wiki v0.2.0 (verify | scan | init | impact | export)."""
+"""Unified zero-dependency CLI for Code Wiki v0.3.0 (verify | scan | init | sync | impact | export)."""
 
 from __future__ import annotations
 
@@ -12,11 +12,12 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+import anchor_sync  # noqa: E402
 import repo_scanner  # noqa: E402
 import verify_code_wiki_links  # noqa: E402
 import wiki_portal  # noqa: E402
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -24,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="code_wiki.py",
         description=(
             "Unified zero-dependency CLI for Code Wiki living documentation "
-            "(verify, scan, init, impact, export)."
+            "(verify, scan, init, sync, impact, export)."
         ),
     )
     parser.add_argument(
@@ -35,11 +36,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(
         dest="command",
-        metavar="{verify,scan,init,impact,export}",
+        metavar="{verify,scan,init,sync,impact,export}",
     )
     subparsers.add_parser(
         "verify",
-        help="Validate links, #L line anchors, multi-language symbol spans, Mermaid blocks, Codemaps, and git drift",
+        help="Validate links, #L line anchors, multi-language symbol spans, Mermaid syntax, Codemaps, and git drift",
     )
     subparsers.add_parser(
         "scan",
@@ -48,6 +49,10 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser(
         "init",
         help="Bootstrap .code-wiki.json and a self-verified docs/architecture.md skeleton",
+    )
+    subparsers.add_parser(
+        "sync",
+        help="Auto-calibrate drifted Markdown #L line anchors and Codemap JSON lineNumber symbol bindings",
     )
     subparsers.add_parser(
         "impact",
@@ -78,6 +83,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "verify": verify_code_wiki_links.main,
         "scan": repo_scanner.run_scan_cli,
         "init": repo_scanner.run_init_cli,
+        "sync": anchor_sync.run_sync_cli,
         "impact": wiki_portal.run_impact_cli,
         "export": wiki_portal.run_export_cli,
     }

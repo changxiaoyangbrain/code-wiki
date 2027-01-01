@@ -1,8 +1,8 @@
 ---
 name: code-wiki
-description: "Use when onboarding onto an unfamiliar codebase, bootstrapping, generating, refreshing, verifying, or exporting in-repo Code Wiki living documentation (architecture overviews, core flow docs, Mermaid diagrams, Codemap JSONs, or HTML portals), when source edits cause #L line-anchor, multi-language symbol, or commit-baseline drift, when tracing reverse source-to-doc impact, or when consulting Google Code Wiki (codewiki.google) for upstream open-source dependencies."
+description: "Use when onboarding onto an unfamiliar codebase, bootstrapping, generating, refreshing, auto-syncing, verifying, or exporting in-repo Code Wiki living documentation (architecture overviews, core flow docs, Mermaid diagrams, Codemap JSONs, or HTML portals), when source edits cause #L line-anchor, multi-language symbol, Mermaid syntax, or commit-baseline drift, when tracing reverse source-to-doc impact, or when consulting Google Code Wiki (codewiki.google) for upstream open-source dependencies."
 ---
-# Code Wiki Living Documentation Skill (v0.2.0)
+# Code Wiki Living Documentation Skill (v0.3.0)
 
 Maintain verifiable, drift-resistant living documentation inside any Git repository with zero runtime dependencies (Python 3.10+ standard library), and safely consult public Google Code Wiki (`https://codewiki.google`) for upstream open-source dependencies.
 
@@ -18,9 +18,12 @@ Maintain verifiable, drift-resistant living documentation inside any Git reposit
 
 ---
 
-## 2. Five-Command Unified CLI Lifecycle (`code_wiki.py`)
+## 2. Six-Command Unified CLI Lifecycle (`code_wiki.py` / `uvx`)
 
-Locate `<SKILL_DIR>` (the directory containing this `SKILL.md`) and run all commands through `python3 "<SKILL_DIR>/scripts/code_wiki.py"`:
+Locate `<SKILL_DIR>` (the directory containing this `SKILL.md`) and run commands via `python3 "<SKILL_DIR>/scripts/code_wiki.py"`, or run directly without local cloning via `uvx`:
+```bash
+uvx --from git+https://github.com/changxiaoyangbrain/code-wiki code-wiki verify --root "<REPO_ROOT>" --fail-on-drift
+```
 
 1. **`scan` — Cold-Start Repository Blueprint**:
    Map an unfamiliar repository's language breakdown, ranked entrypoints/routes, and real `#L` symbol spans before authoring docs:
@@ -39,8 +42,18 @@ Locate `<SKILL_DIR>` (the directory containing this `SKILL.md`) and run all comm
    python3 "<SKILL_DIR>/scripts/code_wiki.py" impact --root "<REPO_ROOT>"
    python3 "<SKILL_DIR>/scripts/code_wiki.py" impact --root "<REPO_ROOT>" --git-range <base>..<head> --format markdown
    ```
-4. **`verify` — Zero-Dependency Living Docs Gate**:
-   Validate relative links, `#L` bounds, multi-language symbol spans, Mermaid blocks, Codemap JSON traces, banned patterns, and commit-baseline `source-drift`:
+4. **`sync` — Auto-Calibrate Shifted `#L` Line Anchors & Codemap `lineNumber` Bindings**:
+   Recalibrate shifted Markdown `#L<start>-L<end>` anchors and Codemap `.json` `locations[].lineNumber` entries against multi-language symbol spans (`--write` applies updates in place; `--check` exits `1` in CI if any anchor is out of sync or skipped). **Safety invariant**: `sync` never modifies `Code Wiki Baseline` / `Code Wiki 基线` commit SHAs or dates, fenced code blocks, or `.mmd` files, so semantic drift review remains explicit:
+   ```bash
+   # Preview anchor updates (dry-run) or enforce exact span sync in CI
+   python3 "<SKILL_DIR>/scripts/code_wiki.py" sync --root "<REPO_ROOT>"
+   python3 "<SKILL_DIR>/scripts/code_wiki.py" sync --root "<REPO_ROOT>" --check
+
+   # Apply anchor calibrations in place while preserving Code Wiki Baseline SHA
+   python3 "<SKILL_DIR>/scripts/code_wiki.py" sync --root "<REPO_ROOT>" --write
+   ```
+5. **`verify` — Zero-Dependency Living Docs & Mermaid Syntax Gate**:
+   Validate relative links, `#L` bounds, multi-language symbol spans, static `mermaid-syntax` rules (on both Markdown ```` ```mermaid ```` blocks and `.mmd` files), Codemap JSON traces, banned patterns, and commit-baseline `source-drift`:
    ```bash
    # Strict refresh gate (promotes source-drift notices since baseline SHA to exit code 1)
    python3 "<SKILL_DIR>/scripts/code_wiki.py" verify --root "<REPO_ROOT>" --fail-on-drift
@@ -49,7 +62,7 @@ Locate `<SKILL_DIR>` (the directory containing this `SKILL.md`) and run all comm
    python3 "<SKILL_DIR>/scripts/code_wiki.py" verify --root "<REPO_ROOT>" --paths <doc_paths...>
    ```
    *(Backward-compatible direct validator invocation `python3 "<SKILL_DIR>/scripts/verify_code_wiki_links.py" --root "<REPO_ROOT>" --fail-on-drift` remains 100% supported.)*
-5. **`export` — Single-File Zero-XSS Interactive HTML Portal**:
+6. **`export` — Single-File Zero-XSS Interactive HTML Portal**:
    Generate a self-contained 3-column HTML Code Wiki reader (Living Docs, Codemap Traces, Reverse Source Index, Mermaid zoom, dark/light theme):
    ```bash
    # Confidential default (zero raw source code lines embedded)
@@ -64,19 +77,21 @@ Locate `<SKILL_DIR>` (the directory containing this `SKILL.md`) and run all comm
 
 ## 3. Workflow A: Generating or Refreshing In-Repo Living Docs
 
-### Step 1: Map Scope (`scan` on New Repos, `impact` + `git diff` on Existing Repos)
+### Step 1: Map Scope (`scan` on New Repos, `impact` + `sync` + `git diff` on Existing Repos)
 - On a cold-start repository, run `code_wiki.py scan` (or `code_wiki.py init` to scaffold `.code-wiki.json` and `docs/architecture.md`).
-- When refreshing existing docs, record `git rev-parse --short HEAD`, run `code_wiki.py impact` (or `git diff <old_baseline_sha>..HEAD`), and inspect every impacted section.
+- When refreshing existing docs, record `git rev-parse --short HEAD`, run `code_wiki.py impact` (or `git diff <old_baseline_sha>..HEAD`), use `code_wiki.py sync --write` to auto-heal purely shifted `#L` / Codemap line numbers, and inspect every impacted section for semantic changes.
 
 ### Step 2: Read Actual Source Code (Never Infer from Stale Prose)
 - Open every referenced route, service, model, schema, or UI component and verify exact line numbers, symbol names, and runtime behavior before writing links.
 
-### Step 3: Author Using the Verifiable Core Page & Multi-Language Symbol Contract
+### Step 3: Author Using the Verifiable Core Page, Mermaid Syntax & Multi-Language Symbol Contract
 Every core Code Wiki page (`docs/architecture.md`, `docs/design/architecture.md`, numbered `01-*.md` flow docs, or entries under `core_pages` in `.code-wiki.json`) MUST include:
 1. A commit-baseline blockquote immediately under the `#` title (Chinese or English):
    - Chinese: `> **Code Wiki 基线**：基于提交 \`<sha>\`（更新日期：\`YYYY-MM-DD\`）核验生成。`
    - English: `> **Code Wiki Baseline**: Verified against commit \`<sha>\` (Updated: \`YYYY-MM-DD\`).`
-2. At least one closed ` ```mermaid ` diagram (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, or `erDiagram`).
+2. At least one closed, syntax-valid ` ```mermaid ` diagram (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, etc.) passing `mermaid-syntax` static checks:
+   - Always double-quote `flowchart` / `graph` node labels containing parentheses, brackets, or braces (write `Parser["Parse (AST)"]`, never `Parser[Parse (AST)]`).
+   - Balance every `subgraph ... end` block and every `sequenceDiagram` `alt` / `opt` / `loop` / `par` / `critical` / `break` / `rect` / `box` ... `end` block, and close any `---` YAML frontmatter or `%%{...}%%` directive.
 3. Relative file links with accurate `#L<start>-L<end>` anchors and multi-language symbol locks across all **10 supported extensions**:
    - **Python (`.py`)**: functions, `async def`, classes, `ClassName.method`, top-level `UPPER_CASE` constants.
    - **TypeScript / JavaScript (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`)**: `function`, `class`, `ClassName.method`, `interface`, `type`, `enum`, `namespace`, top-level arrow/component/constant bindings.
@@ -121,8 +136,8 @@ sequenceDiagram
   }
   ```
 
-### Step 4: Verify Zero Violations & Zero Drift Before Claiming Completion
-Run `python3 "<SKILL_DIR>/scripts/code_wiki.py" verify --root "<REPO_ROOT>" --fail-on-drift` (plus any repo-specific docs check script). Note: when committing both source changes and living docs in the same branch, commit source changes first so you can stamp that exact code commit SHA into the `Code Wiki Baseline` header of your docs commit — guaranteeing `0 violations` and `0` `source-drift` notices.
+### Step 4: Verify Zero Violations, Exact Sync & Zero Drift Before Claiming Completion
+Run `python3 "<SKILL_DIR>/scripts/code_wiki.py" verify --root "<REPO_ROOT>" --fail-on-drift` and `python3 "<SKILL_DIR>/scripts/code_wiki.py" sync --root "<REPO_ROOT>" --check` (plus any repo-specific docs check script). Note: when committing both source changes and living docs in the same branch, commit source changes first so you can stamp that exact code commit SHA into the `Code Wiki Baseline` header of your docs commit — guaranteeing `0 violations`, `0 updates`, and `0` `source-drift` notices.
 
 ---
 

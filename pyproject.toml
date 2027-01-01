@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "code-wiki"
+version = "0.3.0"
+description = "Zero-dependency living documentation validator, multi-language #L symbol anchor auto-sync, Mermaid linter, impact analyzer, and HTML portal exporter."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [
+  { name = "changxiaoyangbrain" },
+]
+keywords = [
+  "code-wiki",
+  "living-documentation",
+  "mermaid",
+  "codemap",
+  "ai-agent-skill",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Documentation",
+  "Topic :: Software Development :: Documentation",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/changxiaoyangbrain/code-wiki"
+Repository = "https://github.com/changxiaoyangbrain/code-wiki"
+Issues = "https://github.com/changxiaoyangbrain/code-wiki/issues"
+
+[project.scripts]
+code-wiki = "code_wiki_cli.code_wiki:main"
+
+[tool.setuptools]
+package-dir = { "code_wiki_cli" = "skills/code-wiki/scripts" }
+packages = ["code_wiki_cli"]
